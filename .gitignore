@@ -1,0 +1,10 @@
+.env
+.env.*
+!.env.example
+target/
+node_modules/
+dist/
+apps/web/public/*.wasm
+apps/web/src/sim.wasm
+.DS_Store
+*.log

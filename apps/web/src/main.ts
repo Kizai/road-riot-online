@@ -1,0 +1,755 @@
+import './style.css'
+import { createScene } from './scene'
+import { GameSound } from './sound'
+import { climates, hazards, seasonAt, surfaceAt, patchAt } from './surface'
+import { updateGauges } from './cluster'
+import { STAGES, STAGE_LENGTH, stageAt, powers, courseTitle, courseKm } from './course'
+import { Cue, engine, unpack, type Frame, type Engine } from './state'
+import { click, el, formatTime, hide, panel, setupAccount, signIn, text } from './account'
+
+type Race = 'solo' | 'quick' | 'private' | 'riot'
+type Screen = 'home' | 'lobby' | 'play' | 'pause' | 'end'
+type Lobby = { mode: Race; code: string; count: number; min: number; seconds: number | null }
+const names: Record<Race, string> = {
+  solo: '单机竞速',
+  quick: '快速匹配',
+  private: '好友房',
+  riot: '公路混斗',
+}
+const synth = new GameSound()
+const count = el('count') as HTMLSelectElement
+const quality = el('quality') as HTMLSelectElement
+quality.value = localStorage.getItem('rro.quality') || 'auto'
+quality.onchange = () => {
+  localStorage.setItem('rro.quality', quality.value)
+  view.setQuality(quality.value)
+}
+const worker = new Worker(new URL('./sim.worker.ts', import.meta.url), { type: 'module' })
+const debug = location.search.includes('stats')
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/sw.js').catch(() => console.warn('无法缓存离线资源'))
+}
+let state: Screen = 'home',
+  race: Race = 'solo',
+  seat = 0,
+  room = '',
+  paused = false
+let socket: WebSocket | null = null,
+  seq = 0,
+  mask = 0,
+  buffered = 0,
+  lookBack = false
+let sim: Engine
+let current: Frame | null = null
+const history: Frame[] = []
+let renderTick = 0,
+  anchor = 0
+// Keep recent presentation intervals for the pause menu without updating the HUD every frame.
+const intervals = new Float32Array(240)
+let presented = 0
+function performanceNote() {
+  if (presented < 20) return ''
+  const sample = intervals.slice(0, Math.min(presented, intervals.length)).sort()
+  const avg = sample.reduce((a, b) => a + b, 0) / sample.length
+  const { width, height } = view.stats()
+  return `<small id="perf">最近 ${sample.length} 帧　${Math.round(1000 / avg)} FPS　最长 ${Math.round(sample.at(-1)!)} ms　${width} × ${height}</small>`
+}
+let pending: { seq: number; mask: number }[] = []
+let onlineSince = 0,
+  runId = 0,
+  ready = false
+const keys: Record<string, number> = {
+  KeyW: 1,
+  ArrowUp: 1,
+  KeyS: 2,
+  ArrowDown: 2,
+  KeyA: 4,
+  ArrowLeft: 4,
+  KeyD: 8,
+  ArrowRight: 8,
+  KeyJ: 16,
+  KeyK: 32,
+  KeyL: 64,
+  KeyQ: 512 | 16,
+  KeyE: 1024 | 16,
+  KeyZ: 512 | 32,
+  KeyC: 1024 | 32,
+  ShiftLeft: 256,
+  ShiftRight: 256,
+}
+const held = new Map<string, number>()
+let windup: { action: string; side: number; at: number } | null = null
+function sendInput() {
+  let next = 0
+  for (const value of held.values()) next |= value
+  if (next === mask) return
+  const edge = next & ~mask & 112
+  if (edge) {
+    if (!(next & 1536)) {
+      if ((next & 12) === 4) next |= 512
+      if ((next & 12) === 8) next |= 1024
+    }
+    buffered = (buffered & 112) | edge | (next & 1536)
+    const rider = current?.riders[seat]
+    if (rider && rider.mode === 'ride') {
+      const dir = next & 512 ? '左' : next & 1024 ? '右' : ''
+      const label =
+        edge & 64 ? (rider.power ? powers[rider.power].name : '未拾取道具') : dir + (edge & 32 ? '踢' : '拳')
+      text('input-cue', (current?.tick ?? 0) < 81 ? '起步保护中' : label)
+      el('input-cue').classList.toggle('left', !!(next & 512))
+      el('input-cue').classList.toggle('right', !!(next & 1024))
+      inputUntil = performance.now() + 265
+      // Render only anticipation on the local rider. Never predict contacts,
+      // pickups or damage. The authoritative state takes over on confirmation.
+      if (current && current.tick >= 90 && !rider.action && (!(edge & 64) || rider.power === 1)) {
+        let best = Infinity,
+          side = rider.side
+        for (const other of current.riders) {
+          const dx = other.x - rider.x,
+            ds = other.s - rider.s,
+            d2 = dx * dx + ds * ds
+          if (
+            other.id !== seat &&
+            other.mode === 'ride' &&
+            Math.abs(dx) < 3.5 &&
+            Math.abs(ds) < 2.8 &&
+            d2 < best
+          ) {
+            best = d2
+            side = dx < 0 ? -1 : 1
+          }
+        }
+        windup = {
+          action: edge & 64 ? 'item' : edge & 32 ? 'kick' : 'punch',
+          side: next & 512 ? -1 : next & 1024 ? 1 : side,
+          at: performance.now(),
+        }
+      }
+    }
+  }
+  mask = next
+  if (race === 'solo') worker.postMessage({ mask })
+  else if (edge) flushNetworkInput(true)
+}
+function clearInput() {
+  windup = null
+  held.clear()
+  lookBack = false
+  sendInput()
+  buffered = 0
+  document.querySelectorAll('.pressed').forEach((n) => n.classList.remove('pressed'))
+}
+function reset() {
+  runId++
+  clearInput()
+  synth.stop()
+  worker.postMessage({ paused: true })
+  const old = socket
+  socket = null
+  if (old?.readyState === WebSocket.OPEN && state !== 'end') old.send('leave')
+  old?.close()
+  pending = []
+  seq = 0
+  paused = false
+  inputUntil = 0
+  stage = feedbackTick = -1
+  stageUntil = feedbackUntil = 0
+  current = null
+  history.length = 0
+  anchor = renderTick = 0
+  presented = 0
+  seat = 0
+  room = ''
+  onlineSince = 0
+  el('hud').hidden = true
+  el('home').hidden = el('shade').hidden = false
+  state = 'home'
+  hide()
+}
+function best() {
+  const value = Number(localStorage.getItem('rro.best.seasons-v3.' + count.value))
+  text('best', value ? '最佳 ' + formatTime(value) : '')
+  if (ready) text('solo-desc', count.value === '1' ? '自由练习' : Number(count.value) - 1 + ' 名 AI 对手')
+}
+function display(frame: Frame) {
+  if (!current) {
+    state = 'play'
+    gridAt = performance.now()
+    el('hud').hidden = false
+    el('home').hidden = el('shade').hidden = true
+    hide()
+    text('game-mode', names[race])
+    text('of', '/ ' + frame.riders.length)
+    text('hint', '')
+  }
+  // Follow the fixed simulation clock rather than restarting interpolation
+  // whenever a worker message or network packet arrives.
+  const time = performance.now()
+  const sample = frame.tick - time * 0.03
+  if (!current || frame.tick <= current.tick || Math.abs(sample - anchor) > 6) {
+    history.length = 0
+    anchor = sample
+    renderTick = frame.tick
+  } else {
+    anchor += Math.max(-0.05, Math.min(0.05, (sample - anchor) * 0.08))
+  }
+  history.push(frame)
+  if (history.length > 6) history.shift()
+  current = frame
+  const p = frame.riders[seat]
+  if (race === 'solo' && (p.finish || frame.done || p.mode === 'busted'))
+    end(p.finish, p.rank, p.mode === 'busted', true)
+}
+function playSolo() {
+  if (!ready) return
+  reset()
+  race = 'solo'
+  state = 'lobby'
+  synth.unlock()
+  worker.postMessage({
+    init: true,
+    runId,
+    count: Number(count.value),
+    seed: crypto.getRandomValues(new Uint32Array(1))[0],
+  })
+  worker.postMessage({ paused: false })
+}
+worker.onmessage = ({ data }) => {
+  if (data.failed) {
+    text('loading', '模拟核心加载失败，请刷新页面')
+    return
+  }
+  if (data.ready) {
+    ready = true
+    best()
+    ;(el('solo') as HTMLButtonElement).disabled = false
+    if (view) el('boot').hidden = true
+    return
+  }
+  if (data.runId === runId && race === 'solo' && (state === 'play' || state === 'lobby')) display(data.frame)
+}
+worker.onerror = () => text('loading', '模拟线程启动失败，请刷新')
+function end(time: number, rank: number, busted: boolean, saved: boolean) {
+  state = 'end'
+  el('hud').hidden = true
+  synth.stop()
+  clearInput()
+  worker.postMessage({ paused: true })
+  if (race === 'solo' && time) {
+    const k = 'rro.best.seasons-v3.' + count.value
+    localStorage.setItem(k, String(Math.min(Number(localStorage.getItem(k)) || Infinity, time)))
+    best()
+  }
+  const title = busted ? '被巡警截停' : time ? '第 ' + rank + ' 名完赛' : '未能完赛'
+  panel(
+    title,
+    `<p>${courseTitle}　/　${names[race]}</p>
+    <strong class="code">${time ? formatTime(time) : 'DNF'}</strong>
+    <p>${race === 'solo' ? '单机成绩仅保存在本机' : saved ? '战绩已保存' : '战绩写入失败'}</p>
+    ${race === 'solo' ? '<button id="again" class="hot">再跑一局</button>' : ''}
+    <button id="exit" class="dark">返回主菜单</button>`,
+    reset,
+  )
+  click('exit', reset)
+  if (race === 'solo') click('again', playSolo)
+}
+function fail(message: string) {
+  reset()
+  panel('连接未完成', '<p id="reason"></p><button id="ok" class="hot">返回</button>')
+  text('reason', message)
+  click('ok', hide)
+}
+function lobby(info: Lobby) {
+  if (state !== 'lobby') return
+  race = info.mode
+  if (!document.getElementById('room-count')) {
+    panel(
+      names[race],
+      `<p>${courseTitle} · ${courseKm} · 8 段连跑</p><div id="room-code" class="code"></div>
+    <p id="room-count"></p><p id="room-status"></p><button id="start-room" class="hot" hidden>开始比赛</button>
+    <button id="cancel" class="dark">离开房间</button>`,
+      reset,
+    )
+    click('cancel', reset)
+    click('start-room', () => socket?.send('start'))
+  }
+  text('room-code', info.mode === 'private' ? info.code : '')
+  text('room-count', '真人车手 ' + info.count + ' / 24　·　至少 ' + info.min + ' 人')
+  text(
+    'room-status',
+    info.seconds !== null
+      ? info.seconds + ' 秒后发车'
+      : info.mode === 'private'
+        ? seat === 0
+          ? '分享房码，邀请好友加入'
+          : '等待房主开始比赛'
+        : '正在等待其他车手…',
+  )
+  el('start-room').hidden = info.mode !== 'private' || seat !== 0 || info.count < 2 || info.seconds !== null
+}
+async function join(mode: Race, code = '') {
+  reset()
+  synth.unlock()
+  race = mode
+  state = 'lobby'
+  room = code
+  panel(names[mode], '<p>正在连接赛场…</p>', reset)
+  const id = runId
+  try {
+    sim ??= await engine()
+    if (runId === id) connect()
+  } catch {
+    fail('模拟核心不可用，请刷新页面')
+  }
+}
+function connect() {
+  const url = new URL('/api/race', location.href)
+  url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
+  url.searchParams.set('mode', race)
+  if (room) url.searchParams.set('room', room)
+  const ws = (socket = new WebSocket(url))
+  ws.binaryType = 'arraybuffer'
+  pending = []
+  seq = 0
+  ws.onmessage = ({ data }) => {
+    if (ws !== socket) return
+    if (data instanceof ArrayBuffer) {
+      let frame: Frame
+      try {
+        frame = unpack(data, seat)
+      } catch {
+        fail('比赛数据或版本不兼容，请刷新后重新入场')
+        return
+      }
+      const p = frame.riders[seat]
+      pending = pending.filter((a) => a.seq > (p.ack || 0))
+      if (p.mode === 'ride' && pending.length) {
+        sim.predict_reset(p.s, p.x, p.v, p.lean, p.boost, p.skid, p.risk, p.air, p.vy)
+        for (const cmd of pending) sim.predict_step(cmd.mask)
+        const ptr = sim.predict_ptr()
+        const predicted = new Float32Array(sim.memory.buffer, ptr, 4)
+        p.s = p.rs = predicted[0]
+        p.x = p.rx = predicted[1]
+        p.v = p.rv = predicted[2]
+        p.lean = predicted[3]
+      }
+      onlineSince = performance.now()
+      display(frame)
+    } else {
+      const message = JSON.parse(data)
+      if (message.error) {
+        fail(message.error)
+        return
+      }
+      if (message.type === 'seat') {
+        seat = message.index
+        room = message.code
+      }
+      if (message.type === 'lobby') lobby(message)
+      if (message.type === 'end') {
+        const [rank, time] = message.results[seat]
+        end(time, rank, current?.riders[seat].mode === 'busted', message.saved)
+      }
+    }
+  }
+  ws.onclose = () => {
+    if (ws !== socket || state === 'end') return
+    if (onlineSince && performance.now() - onlineSince < 19000) {
+      text('hint', '连接中断，正在重连…')
+      setTimeout(() => {
+        if (ws === socket) connect()
+      }, 1000)
+    } else fail('连接中断，请检查网络和登录状态')
+  }
+}
+function flushNetworkInput(immediate = false) {
+  if (
+    state !== 'play' ||
+    race === 'solo' ||
+    socket?.readyState !== WebSocket.OPEN ||
+    socket.bufferedAmount > 2048
+  )
+    return
+  const data = new DataView(new ArrayBuffer(6)),
+    m = mask | buffered
+  buffered = 0
+  data.setUint32(0, ++seq, true)
+  data.setUint16(4, m, true)
+  socket.send(data)
+  // An extra combat packet between samples doesn't advance the 30 Hz clock.
+  if (immediate) return
+  pending.push({ seq, mask: m })
+  if (pending.length > 6) pending.shift()
+}
+setInterval(flushNetworkInput, 1000 / 30)
+function multiplayer() {
+  panel(
+    '在线竞速',
+    `<p>2–24 名车手 · 双向车流 · 巡警追逐</p>
+    <button id="match" class="hot">快速匹配</button><button id="create" class="dark">创建好友房</button>
+    <form id="join"><input aria-label="房间码" name="room" placeholder="输入 8 位房间码" required maxlength="8" pattern="[a-fA-F0-9]{8}"><button class="dark">加入好友房</button></form>`,
+  )
+  click('match', () => join('quick'))
+  click('create', () => join('private'))
+  el('join').onsubmit = (e) => {
+    e.preventDefault()
+    join('private', String(new FormData(e.target as HTMLFormElement).get('room')).trim())
+  }
+}
+function help(returnTo: () => void = hide) {
+  panel(
+    '操作说明',
+    `<div class="line">油门 / 刹车 <span><kbd>W</kbd> <kbd>S</kbd></span></div>
+    <div class="line">左转 / 右转 <span><kbd>A</kbd> <kbd>D</kbd></span></div>
+    <div class="line">左拳 / 右拳　左踢 / 右踢 <span><kbd>Q</kbd> <kbd>E</kbd>　<kbd>Z</kbd> <kbd>C</kbd></span></div>
+    <div class="line">就近拳击 / 脚踹 / 道具 <span><kbd>J</kbd> <kbd>K</kbd> <kbd>L</kbd></span></div>
+    <div class="line">回看 / 菜单 <span><kbd>Space</kbd> <kbd>Esc</kbd></span></div>
+    <div class="line">静音 / 恢复声音 <span><kbd>M</kbd></span></div>
+    <p>全程 ${courseKm}，途经 ${STAGES.join('、')}。双黄线左侧的迎面车流会逐段增多。</p>
+    <p>起步保护 3 秒。J / K 默认朝近处对手出手，按住 A / D 可指定方向。Q / E、Z / C 可直行交锋。上一招结束前可提前 0.3 秒输入下一招。沿路拾取一种道具，按 L 使用。金色狼牙棒、蓝色护盾、橙色加速、绿色平衡恢复、紫色范围脉冲。护盾可挡一次普通冲击，加速需配合油门。</p>
+    <p>春雨积水、秋天湿叶和冬天冰面会打滑。提前减速，经过时收油回正，避免急刹。警车并行时会挤向你的车道，及时换线。停在警车旁超过 6 秒会被截停。</p>
+    <p>摔倒后用 WASD 跑回车旁，Shift 加速跑。按住 E 扶正，再按 W 推车起步。触屏用油门、刹车控制前进和后退。</p>
+    <button id="got" class="hot">知道了</button>`,
+    returnTo,
+  )
+  click('got', returnTo)
+}
+function menu() {
+  if (!current || state === 'end') return
+  clearInput()
+  if (race === 'solo') {
+    paused = true
+    state = 'pause'
+    worker.postMessage({ paused: true })
+    synth.stop()
+  }
+  const resume = () => {
+    hide()
+    state = 'play'
+    paused = false
+    if (race === 'solo') {
+      if (current) anchor = current.tick - performance.now() * 0.03
+      worker.postMessage({ paused: false })
+    }
+  }
+  panel(
+    race === 'solo' ? '比赛暂停' : '比赛仍在进行',
+    `
+    <button id="resume" class="hot">继续比赛</button>
+    <button id="guide" class="dark">操作说明</button>
+    <div class="mixer"><button id="mix" class="dark"></button><button id="music" class="dark"></button></div>
+    ${race === 'solo' ? '<button id="audition" class="dark">试听引擎和打斗</button>' : ''}
+    <label class="line">渲染画质<select id="race-quality">${quality.innerHTML}</select></label>
+    ${performanceNote()}
+    ${race === 'solo' ? '<button id="again" class="dark">重新开跑</button>' : ''}
+    <button id="exit" class="dark">返回主菜单</button>`,
+    resume,
+  )
+  click('guide', () => help(menu))
+  click('exit', reset)
+  click('resume', resume)
+  synth.bindMenu()
+  const preset = el('race-quality') as HTMLSelectElement
+  preset.value = quality.value
+  preset.onchange = () => {
+    quality.value = preset.value
+    quality.dispatchEvent(new Event('change'))
+  }
+  if (race === 'solo') click('again', playSolo)
+}
+click('solo', playSolo)
+click('online', () => signIn(multiplayer))
+click('riot', () => signIn(() => join('riot')))
+click('pause', menu)
+click('help', () => help())
+count.onchange = best
+setupAccount()
+window.addEventListener('keydown', (e) => {
+  if (e.code === 'Escape' && !e.repeat) {
+    if (!el('modal').hidden) el('close').click()
+    else if (state === 'play') menu()
+    return
+  }
+  if (!el('modal').hidden || state !== 'play') return
+  if (e.code === 'Space') {
+    e.preventDefault()
+    lookBack = true
+  }
+  if (keys[e.code]) {
+    e.preventDefault()
+    if (e.repeat) return
+    held.set(e.code, e.code === 'KeyE' && current?.riders[seat]?.mode !== 'ride' ? 128 : keys[e.code])
+    sendInput()
+  }
+})
+window.addEventListener('keyup', (e) => {
+  if (e.code === 'Space') lookBack = false
+  held.delete(e.code)
+  sendInput()
+})
+window.addEventListener('blur', () => {
+  clearInput()
+  if (state === 'play' && race === 'solo') menu()
+})
+document.querySelectorAll<HTMLButtonElement>('[data-bit]').forEach((btn) => {
+  btn.onpointerdown = (e) => {
+    e.preventDefault()
+    btn.setPointerCapture(e.pointerId)
+    btn.classList.add('pressed')
+    held.set('touch' + e.pointerId, Number(btn.dataset.bit))
+    sendInput()
+  }
+  btn.onlostpointercapture = (e) => {
+    btn.classList.remove('pressed')
+    held.delete('touch' + e.pointerId)
+    sendInput()
+  }
+})
+
+let inputUntil = 0,
+  gridAt = 0,
+  stage = -1,
+  stageUntil = 0,
+  feedbackTick = -1,
+  feedbackUntil = 0
+function showCourse(f: Frame) {
+  const p = f.riders[seat],
+    i = stageAt(p.s)
+  if (i !== stage) {
+    stageUntil = stage < 0 ? 0 : f.tick + 93
+    stage = i
+    text('sector-banner', '第 ' + (i + 1) + ' 段　' + STAGES[i])
+  }
+  const toNext = Math.max(0, Math.ceil((i + 1) * STAGE_LENGTH - p.s))
+  const next = toNext < 600 && i < STAGES.length - 1
+  text('sector', next ? toNext + ' m 后进入 ' + STAGES[i + 1] : '0' + (i + 1) + ' / 08　' + STAGES[i])
+  el('sector-banner').hidden = f.tick >= stageUntil
+  el('sector').hidden = f.tick < stageUntil
+  updateGauges(f, seat)
+  const now = performance.now()
+  el('input-cue').hidden = now >= inputUntil || p.mode !== 'ride'
+  const grid = race === 'solo' && f.tick === 0 && now - gridAt < 3000
+  el('lights').hidden = !grid
+  if (grid) text('lights', String(Math.ceil((3000 - now + gridAt) / 1000)))
+  const season = seasonAt(p.s)
+  const currentRoad = surfaceAt(p.s, p.x)
+  const patch = patchAt(Math.floor((p.s + 48) / 96))
+  const ahead =
+    patch && patch.s > p.s && patch.s - p.s < 83 && Math.abs(patch.x - p.x) < patch.halfWidth + 0.42
+      ? patch.kind
+      : 0
+  const slipping = Math.abs(p.skid) > 0.31 || p.risk > 0.18
+  const roadNote =
+    p.air > 0.2
+      ? '腾空'
+      : slipping
+        ? '打滑 · 收油回正'
+        : currentRoad
+          ? hazards[currentRoad]
+          : ahead
+            ? '前方' + hazards[ahead]
+            : ['湿滑', '干燥', '落叶', '积雪'][season]
+  text('surface', climates[season] + ' · ' + roadNote)
+  el('surface').classList.toggle('hazard', !!(slipping || ahead || currentRoad))
+  if (p.police) {
+    const car = f.traffic.find((t) => t.kind === 'police')
+    const dist = car ? Math.abs(car.s - p.rs) : 999
+    const near = dist < 6
+    text(
+      'police',
+      near
+        ? p.mode === 'ride' && p.v > 3
+          ? car!.x < p.rx
+            ? '左侧警车 · 向右避让'
+            : '右侧警车 · 向左避让'
+          : '巡警逼近 · 保持移动'
+        : '追击中' + (car ? '　' + Math.round(dist) + ' m' : ''),
+    )
+  }
+  const buff = [
+    p.shield ? '护盾 ' + Math.ceil(p.shield / 30) + 's' : '',
+    p.boost ? '加速 ' + Math.ceil(p.boost / 30) + 's' : '',
+  ].filter(Boolean)
+  text('buffs', buff.join('　'))
+  const power = powers[p.power]
+  text('item', p.power ? power.icon + ' ' + power.name + ' · L' : '')
+  if (p.power) el('item').style.color = '#' + power.color.toString(16).padStart(6, '0')
+  if (f.tick > feedbackTick) {
+    let msg = '',
+      down = false
+    for (const e of f.events) {
+      if (e.tick <= feedbackTick || (seat !== e.actor && seat !== e.target)) continue
+      if (e.kind === Cue.Down && e.actor !== seat) {
+        down = true
+        msg = '击倒对手'
+      }
+      if (down) continue
+      if (e.kind === Cue.PoliceHit) msg = '警车碰撞'
+      else if (e.kind === Cue.Escape) msg = '摆脱追击'
+      else if (e.kind === Cue.SlideOut) msg = '失去抓地力'
+      else if (e.kind === Cue.Restore) msg = '平衡恢复'
+      else if (e.kind === Cue.Pulse) msg = '脉冲释放'
+      else if (e.kind === Cue.Boost) msg = '加速启动'
+      else if (e.kind === Cue.Shield) msg = '护盾开启'
+      else if (e.kind === Cue.Block) msg = '护盾格挡'
+      else if (e.kind === Cue.Pickup && p.power) msg = '拾取 ' + power.name
+      else if ([Cue.PunchHit, Cue.KickHit, Cue.ItemHit, Cue.PulseHit].includes(e.kind))
+        msg = e.actor === seat ? '命中' : '受到冲击'
+    }
+    if (msg) {
+      text('feedback', msg)
+      el('feedback').classList.toggle('down', down)
+      feedbackUntil = f.tick + (down ? 42 : 21)
+    }
+    feedbackTick = f.tick
+  }
+  el('feedback').hidden = f.tick >= feedbackUntil || p.mode === 'fall'
+  el('moves').hidden = p.mode !== 'ride'
+  el('hud').classList.toggle('on-foot', p.mode !== 'ride')
+}
+function renderHud(f: Frame) {
+  const p = f.riders[seat]
+  text('speed', Math.round(Math.abs(p.mode === 'ride' ? p.v : p.rv) * 3.6).toString())
+  text('rank', String(p.rank).padStart(2, '0'))
+  text('clock', formatTime(f.tick / 30))
+  showCourse(f)
+  text('distance', (Math.max(0, f.length - Math.max(0, p.s)) / 1000).toFixed(2) + ' KM')
+  el('bar').style.width = Math.min(100, Math.max(0, (p.s / f.length) * 100)) + '%'
+  el('balance-fill').style.width = p.stability + '%'
+  el('police').hidden = !p.police
+  el('bike-marker').hidden = !['run', 'fall'].includes(p.mode)
+  const dist = Math.hypot(p.s - p.rs, p.x - p.rx)
+  const hint =
+    p.mode === 'run'
+      ? dist <= 1.5 && p.v < 0.1
+        ? '按住 E 扶车'
+        : '跑回摩托　' +
+          (p.rs > p.s ? '向后 S' : '向前 W') +
+          (Math.abs(p.rx - p.x) > 1 ? '　' + (p.rx > p.x ? '向左 A' : '向右 D') : '')
+      : p.mode === 'fall'
+        ? p.phase < 0.75
+          ? f.events.some((e) => e.actor === seat && e.kind === Cue.SlideOut)
+            ? '打滑摔车'
+            : '摔车！'
+          : '正在起身'
+        : p.mode === 'lift'
+          ? '保持按住 E　' + Math.floor(p.phase * 100) + '%'
+          : p.mode === 'push'
+            ? p.back
+              ? '按 S 回推至线前'
+              : '按 W 推车起步'
+            : p.mode === 'busted'
+              ? '已被截停 · 等待结算'
+              : p.mode === 'finish'
+                ? '已冲线 · 等待结算'
+                : f.tick < 90
+                  ? p.v < 1
+                    ? '按 W 加速　A / D 转向'
+                    : '起步保护　' + Math.ceil(3 - f.tick / 30) + ' s'
+                  : p.v < 1 && f.tick < 320
+                    ? '按 W 加速　A / D 转向'
+                    : ''
+  text('hint', race === 'solo' && f.tick === 0 ? '按 W 立即发车' : hint)
+}
+function interpolate(a: Frame, b: Frame, t: number) {
+  const lerp = (x: number, y: number) => x + (y - x) * t
+  return {
+    ...b,
+    riders: b.riders.map((p, i) => {
+      const q = a.riders[i]
+      if (!q || q.mode !== p.mode) return p
+      return {
+        ...p,
+        s: lerp(q.s, p.s),
+        x: lerp(q.x, p.x),
+        rs: lerp(q.rs, p.rs),
+        rx: lerp(q.rx, p.rx),
+        lean: lerp(q.lean, p.lean),
+        air: lerp(q.air, p.air),
+        vy: lerp(q.vy, p.vy),
+        skid: lerp(q.skid, p.skid),
+        risk: lerp(q.risk, p.risk),
+        phase: q.action === p.action && p.phase >= q.phase ? lerp(q.phase, p.phase) : p.phase,
+        v: lerp(q.v, p.v),
+        rv: lerp(q.rv, p.rv),
+      }
+    }),
+    traffic: b.traffic.map((v, i) => {
+      const q = a.traffic[i]?.id === v.id ? a.traffic[i] : a.traffic.find((o) => o.id === v.id)
+      return q && Math.abs(q.s - v.s) < 15 ? { ...v, s: lerp(q.s, v.s), x: lerp(q.x, v.x) } : v
+    }),
+  }
+}
+let view: ReturnType<typeof createScene>
+let last = performance.now()
+let gameTime = 0
+let lastRaceFrame = 0
+function loop(now: number) {
+  requestAnimationFrame(loop)
+  if (state !== 'play' || document.hidden) lastRaceFrame = 0
+  else {
+    if (lastRaceFrame) intervals[presented++ % intervals.length] = now - lastRaceFrame
+    lastRaceFrame = now
+  }
+  if (document.hidden || (!current && now - last < 32)) return
+  const dt = Math.max(0.001, Math.min(0.1, (now - last) / 1000))
+  last = now
+  if (!paused && state !== 'end') gameTime += dt
+  let f = current
+  if (current && history.length > 1 && state !== 'end') {
+    if (!paused)
+      renderTick = Math.max(
+        renderTick,
+        Math.min(current.tick, now * 0.03 + anchor - (race === 'solo' ? 1.25 : 2.55)),
+      )
+    while (history.length > 2 && history[1].tick <= renderTick) history.shift()
+    const [a, b] = history
+    const fraction = Math.min(1, Math.max(0, (renderTick - a.tick) / (b.tick - a.tick)))
+    f = interpolate(a, b, fraction)
+  }
+  let visual = f
+  if (f && current && windup) {
+    const rider = f.riders[seat]
+    const age = Math.max(0, now - windup.at)
+    if (age > 145 || rider.mode !== 'ride' || rider.action) windup = null
+    else {
+      const newest = current.riders[seat]
+      const riders = f.riders.slice()
+      riders[seat] = newest.action
+        ? { ...rider, action: newest.action, phase: newest.phase, side: newest.side }
+        : {
+            ...rider,
+            action: windup.action,
+            side: windup.side,
+            phase: Math.min(0.125, 0.045 + age * 0.00115),
+          }
+      visual = { ...f, riders }
+    }
+  }
+  view.draw(visual, seat, gameTime, dt, mask, lookBack)
+  synth.update(state)
+  if (f && state === 'play') {
+    renderHud(f)
+    synth.play(f, seat, mask)
+  }
+  if (debug)
+    Object.assign(window, {
+      raceStats: {
+        ...view.stats(),
+        state,
+        renderTick,
+        tick: f?.tick,
+        player: f?.riders[seat],
+        players: f?.riders.length,
+      },
+    })
+}
+try {
+  view = createScene(el('view') as HTMLCanvasElement, quality.value)
+  view.draw(null, 0, 0, 0.016, 0)
+  if (ready) el('boot').hidden = true
+  requestAnimationFrame(loop)
+} catch (e) {
+  text('loading', '无法启动 3D 场景，请确认浏览器支持 WebGL 2')
+  console.error(e)
+}

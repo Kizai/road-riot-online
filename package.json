@@ -1,0 +1,33 @@
+{
+  "name": "road-riot-online",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "wasm": "cargo build -p riot-sim --target wasm32-unknown-unknown --release && cp target/wasm32-unknown-unknown/release/riot_sim.wasm apps/web/src/sim.wasm",
+    "dev": "npm run wasm && vite apps/web --host 127.0.0.1 --port 5190 --strictPort",
+    "server": "cargo run -p riot-game",
+    "check": "tsc --noEmit",
+    "build": "npm run wasm && npm run check && vite build apps/web && node scripts/offline.mjs",
+    "start": "npm run build && cargo run -p riot-game --release",
+    "smoke": "node scripts/smoke.mjs",
+    "test:browser": "node scripts/browser.mjs",
+    "test": "cargo test --workspace && npm run build && node crates/sim/tests/parity.mjs && node crates/sim/tests/surface.mjs && node scripts/recovery.mjs",
+    "test:rooms": "node scripts/rooms.mjs",
+    "format": "prettier --write --single-quote --no-semi --print-width 110 \"apps/web/src/*.ts\" apps/web/src/style.css apps/web/index.html apps/web/vite.config.ts \"scripts/*.mjs\" && cargo fmt --all",
+    "test:audio": "node scripts/audio.mjs",
+    "test:frames": "node scripts/frames.mjs",
+    "test:tour": "node scripts/tour.mjs"
+  },
+  "dependencies": {
+    "three": "0.180.0"
+  },
+  "devDependencies": {
+    "@types/three": "0.180.0",
+    "@types/ws": "^8.18.2",
+    "playwright-core": "^1.66.0",
+    "prettier": "^3.10.2",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.0",
+    "ws": "^8.23.2"
+  }
+}

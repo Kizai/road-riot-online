@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="theme-color" content="#141515" />
+    <title>狂飙街斗 · Road Riot Online</title>
+    <link rel="icon" href="/mark.svg" />
+  </head>
+  <body>
+    <canvas id="view" aria-label="湾岸长途赛三维公路"></canvas>
+    <div id="shade"></div>
+    <main id="home">
+      <header>
+        <div class="logo"><img src="/mark.svg" alt="" />ROAD RIOT <i>ONLINE</i></div>
+        <nav>
+          <button id="sound" class="round muted" aria-label="开启声音" title="开启声音 (M)">
+            <svg viewBox="0 0 24 24">
+              <path d="M4 9h4l5-4v14l-5-4H4z" />
+              <path class="waves" d="M16 8q4 4 0 8m3-11q7 7 0 14" />
+              <path class="mute" d="m17 10 5 5m0-5-5 5" />
+            </svg>
+            <span id="sound-state">开启声音</span>
+          </button>
+          <button id="help" class="round" aria-label="操作说明" title="操作说明">?</button>
+          <button id="account">
+            <svg viewBox="0 0 24 24">
+              <circle cx="12" cy="8" r="4" />
+              <path d="M4 21v-1a8 7 0 0 1 16 0v1" /></svg
+            ><span id="who">登录 / 注册</span>
+          </button>
+        </nav>
+      </header>
+      <section class="hero">
+        <div class="eyebrow"><i></i> 湾岸公路系列赛 <b>01</b></div>
+        <h1>狂飙<span>街斗</span></h1>
+        <p class="route">
+          <svg viewBox="0 0 24 24">
+            <path d="M12 22s8-8 8-13a8 8 0 1 0-16 0c0 5 8 13 8 13Z" />
+            <circle cx="12" cy="9" r="2.7" /></svg
+          >湾岸长途赛 <em></em> 40.96 KM <em></em> 四季 8 段
+        </p>
+        <div class="menu">
+          <button id="solo" class="hot action" disabled>
+            单机开跑 <small id="solo-desc">准备中</small><b>»</b>
+          </button>
+          <button id="online" class="action">在线竞速 <small>快速匹配 / 好友房</small><b>›</b></button>
+          <button id="riot" class="action">公路混斗 <small>21–24 人</small><b>›</b></button>
+        </div>
+        <div class="tune">
+          <label
+            >单机阵容<select id="count">
+              <option value="1">独自练习</option>
+              <option value="8">8 名车手</option>
+              <option value="12" selected>12 名车手</option>
+              <option value="24">24 名车手</option>
+            </select></label
+          >
+          <label
+            >画质<select id="quality" aria-label="渲染画质">
+              <option value="auto">自动</option>
+              <option value="fast">流畅</option>
+              <option value="high">高清</option>
+            </select></label
+          >
+        </div>
+        <button id="audition-home">试听引擎和打斗</button><small id="best"></small>
+      </section>
+      <footer>
+        <span id="network">正在连接</span
+        ><span class="foot-help"
+          ><kbd>W</kbd> 加速 <kbd>A</kbd><kbd>D</kbd> 转向 <kbd>J</kbd><kbd>K</kbd> 交锋</span
+        ><strong>COASTAL RUN &nbsp; / &nbsp; 01–08</strong>
+      </footer>
+    </main>
+    <section id="hud" hidden>
+      <div class="top-left">
+        <small id="game-mode">单机竞速</small>
+        <div><b id="rank">01</b> <span id="of">/12</span></div>
+      </div>
+      <div class="top-right">
+        <button id="pause" aria-label="比赛菜单">Ⅱ</button>
+        <div><small>终点距离</small><b id="distance"></b></div>
+      </div>
+      <div class="progress"><span id="bar"></span><i></i></div>
+      <button id="sound-unlock" class="round" hidden>点按开启声音</button>
+      <div id="sector"></div>
+      <div id="surface"></div>
+      <div id="input-cue" hidden></div>
+      <div id="lights" hidden></div>
+      <div id="cluster"></div>
+      <div id="sector-banner" hidden></div>
+      <div id="feedback" hidden></div>
+      <div id="buffs"></div>
+      <div id="police" hidden>警笛逼近 · 巡警追逐中</div>
+      <div class="bottom-left">
+        <div id="clock"></div>
+        <div class="balance"><span id="balance-fill"></span></div>
+        <small><span class="bal-label">平衡</span> <span id="item"></span></small>
+      </div>
+      <div id="moves">
+        <span><kbd>Q</kbd><kbd>E</kbd> 左右拳</span><span><kbd>Z</kbd><kbd>C</kbd> 左右踢</span
+        ><span><kbd>L</kbd> 道具</span>
+      </div>
+      <div class="bottom-right"><b id="speed"></b><small>KM/H</small></div>
+      <div id="bike-marker" hidden></div>
+      <div id="hint"></div>
+      <div id="touch">
+        <div>
+          <button data-bit="528">左拳</button><button data-bit="544">左踢</button
+          ><button data-bit="4">◀</button><button data-bit="8">▶</button>
+        </div>
+        <div>
+          <button data-bit="1040">右拳</button><button data-bit="1056">右踢</button
+          ><button data-bit="64">道具</button><button data-bit="128">扶</button
+          ><button data-bit="2">刹车</button><button data-bit="1">加速</button>
+        </div>
+      </div>
+    </section>
+    <div id="modal" hidden>
+      <article role="dialog" aria-modal="true" aria-labelledby="panel-title">
+        <button id="close" class="round" aria-label="关闭">×</button>
+        <div class="eyebrow"><i></i> ROAD RIOT ONLINE</div>
+        <h2 id="panel-title"></h2>
+        <div id="body"></div>
+        <p id="error" role="alert"></p>
+      </article>
+    </div>
+    <div id="boot">
+      <div class="logo"><img src="/mark.svg" alt="" />ROAD RIOT <i>ONLINE</i></div>
+      <span id="loading">正在生成晚潮港公路…</span>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

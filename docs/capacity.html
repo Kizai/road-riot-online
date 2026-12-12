@@ -1,0 +1,398 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>联机容量估算 · 狂飙街斗</title>
+  <style>
+    :root {
+      --ink: #14283b;
+      --muted: #52606b;
+      --red: #bf391f;
+      --line: #d9d8ce;
+      --paper: #fffef9;
+      --cream: #f4f1e9;
+      color: var(--ink);
+      background: var(--cream);
+      font: 15px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+      font-variant-numeric: tabular-nums;
+    }
+    * { box-sizing: border-box }
+    body, h1, h2, p, dl, dd, fieldset { margin: 0 }
+    button, input { font: inherit; color: inherit; accent-color: var(--red) }
+    button, input[type=radio], input[type=range], summary, .switch label { cursor: pointer }
+    input:focus-visible, button:focus-visible, summary:focus-visible,
+    .switch input:focus-visible + span { outline: 3px solid #12679c; outline-offset: 3px }
+    .wrap { max-width: 1176px; margin: auto; padding-inline: 28px }
+    header { background: var(--ink); color: var(--paper); overflow: hidden }
+    .masthead { position: relative; isolation: isolate; padding-block: 23px 26px }
+    .brand { font-size: 16px; font-weight: 900; font-style: italic; letter-spacing: .06em }
+    .brand::before {
+      content: ""; display: inline-block; width: 28px; height: 14px; margin: 0 11px 0 3px;
+      transform: skew(-25deg); background: repeating-linear-gradient(90deg, #ff5d39 0 7px, transparent 7px 10px);
+    }
+    .brand small { color: #bdd0d8; margin-left: 8px; letter-spacing: .12em; font-size: 11px }
+    h1 { font-size: clamp(28px, 3.1vw, 42px); letter-spacing: .025em; margin: 8px 0 5px; line-height: 1.3 }
+    header p { color: #d1dce1; font-size: 14px; max-width: 61% }
+    .harbour { position: absolute; bottom: 0; right: 12px; width: 41%; z-index: -1 }
+    main { padding-bottom: 32px }
+    .tools, .presets, .panel-head, .field, .switch, .seats-key, .seat-strip { display: flex; align-items: center }
+    .tools, .panel-head, .field, .seats-key { justify-content: space-between; gap: 8px }
+    .tools { padding-block: 18px; flex-wrap: wrap }
+    .presets { flex-wrap: wrap; gap: 8px }
+    .presets > span { margin-right: 4px; font-weight: 700 }
+    button {
+      background: var(--paper); border: 1px solid #b8bcb8; border-radius: 6px;
+      padding: 8px 15px; font-weight: 600; font-size: 14px; min-height: 40px;
+    }
+    button:hover { border-color: var(--red); color: var(--red) }
+    button[aria-pressed=true], .switch input:checked + span { background: var(--ink); color: white; border-color: var(--ink) }
+    .reset { border: 0; background: none; text-decoration: underline; text-underline-offset: 4px; padding-inline: 6px }
+    .grid { display: grid; grid-template-columns: minmax(315px, 33%) minmax(0, 1fr); gap: 20px; align-items: start }
+    .panel { border: 1px solid var(--line); background: var(--paper); border-radius: 12px; padding: 20px 22px }
+    h2 { font-size: 19px; letter-spacing: .02em }
+    h2::before { content: ""; display: inline-block; width: 5px; height: .9em; transform: skew(-16deg); background: var(--red); margin-right: 10px }
+    .hint, .field small, .seats-key, .limits, .calcs, .flag { font-size: 13px; color: var(--muted) }
+    .flag { color: var(--red); font-weight: 700 }
+    .field { margin-top: 15px; min-height: 40px; font-weight: 600 }
+    .field small { display: block; font-weight: 400; margin-top: 1px }
+    .field > input, .switch { width: 47%; min-width: 128px }
+    input[type=number] {
+      background: white; border: 1px solid #acb3b5; border-radius: 5px;
+      padding: 6px 9px; height: 40px; font-size: 17px; text-align: right;
+    }
+    input[aria-invalid=true] { border-color: var(--red); background: #fff0e9 }
+    .switch { gap: 4px; background: #edece5; padding: 3px; border-radius: 6px }
+    .switch label { flex: 1; position: relative }
+    .switch input { position: absolute; opacity: 0; inset: 0; width: 100%; height: 100%; margin: 0 }
+    .switch span { display: block; text-align: center; padding: 6px 3px; border-radius: 4px; font-weight: 600 }
+    .seat-strip { gap: 3px; margin: 10px 0 4px }
+    .seat-strip i { height: 14px; flex: 1; transform: skew(-10deg); background: var(--ink); border-radius: 1px }
+    .seat-strip .ai { background: #c8ced1 }
+    .seats-key { gap: 12px }
+    .separator { margin-top: 15px; padding-top: 15px; border-top: 1px dashed var(--line) }
+    .alert { color: var(--red); font-size: 14px; margin-bottom: 12px; font-weight: 600 }
+    .alert:empty { display: none }
+    .results { display: grid; gap: 16px; min-width: 0 }
+    .metrics { display: grid; grid-template-columns: .95fr 1fr 1.2fr; gap: 12px; margin-top: 16px }
+    .metrics > div + div { border-left: 1px solid var(--line); padding-left: 18px }
+    dt { color: var(--muted); font-size: 14px; font-weight: 600 }
+    dd { margin-top: 5px; font-size: 14px; font-weight: 700; overflow-wrap: anywhere }
+    dd b { display: inline-block; font: 800 clamp(27px, 3.15vw, 41px)/1.18 "Helvetica Neue", Arial, sans-serif; letter-spacing: -.045em }
+    dd + dd { font-size: 13px; font-weight: 400; color: var(--muted) }
+    #cores { color: var(--red) }
+    .compare > p { margin-top: 6px }
+    table { border-collapse: collapse; width: 100%; margin-block: 12px; text-align: right; font-size: 14px }
+    th, td { padding: 8px 0; border-bottom: 1px solid #e7e6dd; font-weight: 500 }
+    thead th { color: var(--muted); font-size: 13px }
+    th:first-child { text-align: left; width: 34% }
+    td:last-child { width: 49%; padding-left: 18px }
+    tr[aria-current=true] { color: var(--red) }
+    tr[aria-current=true] th, tr[aria-current=true] td { font-weight: 700 }
+    .bar { display: flex; gap: 10px; align-items: center }
+    .bar > i { flex: 1; background: #efeee6; height: 12px }
+    .bar > i::before { content: ""; display: block; width: var(--fill); background: currentColor; height: 100% }
+    .bar b { min-width: 60px; font-weight: 600 }
+    .insight { background: #f5f1e6; border-left: 3px solid var(--red); padding: 10px 13px; font-size: 14px }
+    .calcs { padding-block: 13px }
+    summary { font-size: 15px; font-weight: 700; color: var(--ink) }
+    .calcs li { margin-block: 6px; overflow-wrap: anywhere }
+    .calcs ul { margin: 12px 0 0; padding-left: 19px }
+    .limits { padding-top: 16px }
+    @media (max-width: 985px) {
+      .wrap { padding-inline: 18px }
+      .panel { padding: 16px }
+      .grid { gap: 12px }
+      .metrics { gap: 8px; grid-template-columns: .88fr 1fr 1.2fr }
+      .metrics > div + div { padding-left: 10px }
+      .metrics dd span { font-size: 12px }
+    }
+    @media (max-width: 820px) {
+      .grid { grid-template-columns: 1fr }
+      .results { display: contents }
+      .summary { grid-row: 1 }
+      .tools { padding-block: 12px }
+      .presets > span { display: none }
+      .harbour { right: -24px }
+      .field { margin-top: 10px }
+      .separator { padding-top: 10px }
+      .metrics dd b { font-size: clamp(22px, 5.5vw, 32px) }
+    }
+    @media (max-width: 530px) {
+      .wrap { padding-inline: 12px }
+      .masthead { padding-block: 16px 19px }
+      .harbour { width: 49%; right: -10%; top: 5px; bottom: auto }
+      .brand small { display: none }
+      header p { max-width: 100%; font-size: 12px }
+      .presets { flex: 1; gap: 4px; justify-content: space-between }
+      button { padding: 8px 5px; font-size: 12px; flex-grow: 1 }
+      .reset { flex-grow: 0; font-size: 12px; padding-inline: 0 }
+      .panel { padding: 14px 12px }
+      h2 { font-size: 17px }
+      .metrics { margin-top: 10px; gap: 6px; grid-template-columns: .92fr 1fr 1.1fr }
+      .metrics > div + div { padding-left: 8px }
+      .metrics dd b { display: block; font-size: clamp(21px, 6vw, 28px) }
+      dt, dd + dd, .flag, table, thead th { font-size: 12px }
+      th:first-child { width: 38% }
+      td:last-child { width: 43%; padding-left: 10px }
+      .bar { gap: 3px }
+      .bar b { min-width: 48px }
+      .insight { font-size: 13px }
+    }
+    @media print {
+      .tools, .harbour { display: none }
+      header, header p, .brand small { color: var(--ink); background: white }
+      .panel, .bar, .switch { print-color-adjust: exact; break-inside: avoid }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="wrap masthead">
+      <div class="brand">狂飙街斗 <small>ROAD RIOT ONLINE</small></div>
+      <h1>联机容量估算</h1>
+      <p>按同时在赛的真人数，估算房间数、模拟核心与快照下行带宽。</p>
+      <svg class="harbour" viewBox="0 0 490 165" fill="none" aria-hidden="true">
+        <circle cx="331" cy="102" r="72" fill="#f45a36"/>
+        <path d="M32 53h195m-61 12h60m-137 43h282M250 87h213M42 145h446" stroke="#5e7787" stroke-width="2"/>
+        <path d="M0 152h44v-15h41v-9h23v-8h14v15h55v-14h50v-16h18v22h18v-4h37v-6h21v14h66v-18h39v8h64v44H0" fill="#314a5b"/>
+        <g stroke="#102130" stroke-width="5" stroke-linejoin="round">
+          <path d="M270 146l19-78h13l20 78m-45-31h37m-28-51V24h8l7 40m-99 2h147v8H202z"/>
+          <path d="M202 64l86-40 60 40M245 74v27m8-27v27M284 84h22" stroke-width="2"/>
+          <path d="M242 99h14v7h-14zm62-28h20v13h-20z" fill="#102130"/>
+        </g>
+        <g stroke="#7792a1" stroke-width="3" stroke-linejoin="round">
+          <path d="M102 148l15-58h12l12 58m-33-23h25m-14-35 1-30h5l2 30m-32 0h93v5H95z"/>
+          <path d="M96 90l25-30 67 30m-31 5v13m5-13v13" stroke-width="1.5"/>
+        </g>
+        <path d="M77 161h413v-24h-53v-14h-15v-9h-17v9h-13v14h-64v-6h-39v6h-70v8h-54v6H77" fill="#102130"/>
+        <path d="M33 154h174m-110 7h146m50-6h197" stroke="#7792a1" stroke-width="2"/>
+      </svg>
+    </div>
+  </header>
+  <main class="wrap">
+    <noscript>请启用浏览器的 JavaScript，以便在本地完成估算。</noscript>
+    <div class="tools">
+      <div class="presets" role="group" aria-label="预设修改房间席位和离车人数，保留其余参数">
+        <span>场景预设</span>
+        <button type="button" data-total="24" data-human="24" data-offbike="0">24 人满员</button>
+        <button type="button" data-total="24" data-human="6" data-offbike="0">6 人 + 18 AI</button>
+        <button type="button" data-total="32" data-human="32" data-offbike="32">32 人压力</button>
+      </div>
+      <button type="reset" form="config" class="reset">恢复默认</button>
+    </div>
+    <p role="alert" class="alert" id="error"></p>
+    <div class="grid">
+      <form class="panel" id="config">
+        <div class="panel-head">
+          <h2>对局参数</h2>
+          <span class="hint">模拟固定 30 Hz</span>
+        </div>
+        <label class="field">
+          <span>在赛真人总数 <small>24 至 100,000 人</small></span>
+          <input id="players" type="number" min="24" max="100000" value="10000" required inputmode="numeric">
+        </label>
+        <div class="field" role="radiogroup" aria-labelledby="total-label">
+          <span id="total-label">每房总车手数 <small>真人与 AI 合计</small></span>
+          <div class="switch">
+            <label><input type="radio" name="total" value="24" checked><span>24 人</span></label>
+            <label><input type="radio" name="total" value="32"><span>32 人</span></label>
+          </div>
+        </div>
+        <label class="field">
+          <span>每房真人数 <small id="human-limit">2 至 24 人</small></span>
+          <input id="human" type="number" min="2" max="24" value="24" required inputmode="numeric">
+        </label>
+        <div class="seat-strip" id="seats" aria-hidden="true"></div>
+        <div class="seats-key"><span id="seat-count"></span><span id="last-room"></span></div>
+        <p class="hint" id="matchmaking"></p>
+        <label class="field separator">
+          <span>每房离车人数 <small id="offbike-limit">0 至 24 人，含 AI</small></span>
+          <input id="offbike" type="number" min="0" max="24" value="0" required inputmode="numeric">
+        </label>
+        <label class="field">
+          <span>附近车流 <small>0–256 辆，含巡警</small></span>
+          <input id="traffic" type="number" min="0" max="256" value="8" required inputmode="numeric">
+        </label>
+        <div class="field" role="radiogroup" aria-labelledby="frequency-label">
+          <span id="frequency-label">快照频率</span>
+          <div class="switch">
+            <label><input type="radio" name="frequency" value="15" checked><span>15 Hz</span></label>
+            <label><input type="radio" name="frequency" value="30"><span>30 Hz</span></label>
+          </div>
+        </div>
+        <label class="field">
+          <span>单房每步 CPU 耗时 <small>平均值，0.1 至 10 ms</small></span>
+          <input id="cpu" type="number" min="0.1" max="10" step="any" value="1.0" required inputmode="decimal" aria-describedby="cpu-note">
+        </label>
+        <p class="hint separator" id="cpu-note">耗时应包含模拟和快照序列化。调整人数、离车状态、AI 比例、车流或频率后，需重新实测此值。</p>
+      </form>
+      <div class="results">
+        <section class="panel summary" aria-labelledby="summary-title">
+          <div class="panel-head">
+            <h2 id="summary-title">容量估算</h2>
+            <span class="flag">设计假设 · 未实测</span>
+          </div>
+          <dl class="metrics" aria-live="polite" aria-atomic="true">
+            <div><dt>并发房间</dt><dd><b id="rooms">—</b> 间</dd><dd id="occupancy"></dd></div>
+            <div><dt>模拟核心下界</dt><dd><b id="cores">—</b> 核</dd><dd id="per-core"></dd></div>
+            <div><dt>快照下行预算</dt><dd><b id="bandwidth">—</b> <span id="unit"></span></dd><dd id="packet"></dd></div>
+          </dl>
+          <p class="hint separator" id="offbike-delta"></p>
+        </section>
+        <section class="panel compare" aria-labelledby="compare-title">
+          <h2 id="compare-title">真人席位对核心数的影响</h2>
+          <p class="hint">只改变每房真人数。每房总车手数、在赛真人总数和单步耗时保持不变。</p>
+          <table aria-labelledby="compare-title">
+            <thead><tr><th scope="col">每房真人 / AI</th><th scope="col">房间数</th><th scope="col">模拟核心下界</th></tr></thead>
+            <tbody id="rows"></tbody>
+          </table>
+          <p class="insight" id="insight"></p>
+        </section>
+        <details class="panel calcs">
+          <summary>查看计算过程与假设</summary>
+          <ul>
+            <li>每份完整快照固定预留 64 B 给包头和事件。每个席位以骑行态 24 B 为基准，人车分离后保留摩托状态，另加 16 B 同步步行者。附近普通车辆与巡警车每辆占 16 B。<span id="size-calc"></span></li>
+            <li>每名真人独立接收快照，下行另留 35% 余量，使用十进制带宽单位。<span id="band-calc"></span></li>
+            <li>不足一房也按完整模拟预算估算。模型假定空位由 AI 补齐，纯真人混斗按实际人数重新分房。<span id="rooms-calc"></span></li>
+            <li>每核心按 60% 时间运行模拟，每秒固定推进 30 步。<span id="core-calc"></span></li>
+            <li>按整房分配模拟任务。<span id="total-calc"></span></li>
+          </ul>
+        </details>
+      </div>
+    </div>
+    <p class="limits"><strong>估算边界</strong>　仅覆盖实时比赛模拟和快照下行。未计登录、大厅、匹配、存储、跨区分配损耗与故障冗余。部署前还需压测调度延迟、网络峰值与实际 CPU 耗时，不能据此直接采购。</p>
+  </main>
+  <script>
+    'use strict';
+    const byId = id => document.getElementById(id);
+    const form = byId('config');
+    const presets = document.querySelectorAll('[data-total]');
+    const format = value => value.toLocaleString('zh-CN', { maximumFractionDigits: 6 });
+    const put = (id, text) => { byId(id).textContent = text; };
+
+    function drawComparison(players, total, human, perCore) {
+      const rows = byId('rows');
+      const rooms = h => Math.ceil(players / h);
+      const cores = h => Math.ceil(rooms(h) / perCore);
+      const choices = [...new Set([total, total / 2, total / 4, human])].sort((a, b) => b - a);
+      const maxCores = cores(choices[choices.length - 1]);
+      rows.replaceChildren();
+      for (const h of choices) {
+        const row = rows.insertRow();
+        if (h === human) row.setAttribute('aria-current', 'true');
+        const label = document.createElement('th');
+        label.scope = 'row';
+        label.textContent = h + ' / ' + (total - h) + (h === human ? '  · 当前' : '');
+        row.append(label);
+        row.insertCell().textContent = format(rooms(h));
+        const bar = document.createElement('div');
+        bar.className = 'bar';
+        const fill = document.createElement('i');
+        fill.setAttribute('aria-hidden', 'true');
+        fill.style.setProperty('--fill', 100 * cores(h) / maxCores + '%');
+        const value = document.createElement('b');
+        value.textContent = format(cores(h)) + ' 核';
+        bar.append(fill, value);
+        row.insertCell().append(bar);
+      }
+      const sparse = human === total ? total / 4 : human;
+      put('insight', '每房真人从 ' + total + ' 人降到 ' + sparse + ' 人，需多开 ' +
+        format(rooms(sparse) - rooms(total)) + ' 间房，模拟核心下界从 ' + format(cores(total)) +
+        ' 核变为 ' + format(cores(sparse)) + ' 核。AI 参与模拟，但不接收快照，因此下行预算不变。');
+    }
+
+    function render() {
+      const total = Number(form.elements.total.value);
+      const frequency = Number(form.elements.frequency.value);
+      const players = byId('players').valueAsNumber;
+      const human = byId('human').valueAsNumber;
+      const offbike = byId('offbike').valueAsNumber;
+      const traffic = byId('traffic').valueAsNumber;
+      const cpu = byId('cpu').valueAsNumber;
+      byId('human').max = total;
+      put('human-limit', '2 至 ' + total + ' 人');
+      byId('offbike').max = total;
+      put('offbike-limit', '0 至 ' + total + ' 人，含 AI');
+      for (const button of presets) {
+        button.setAttribute('aria-pressed', Number(button.dataset.total) === total &&
+          Number(button.dataset.human) === human && Number(button.dataset.offbike) === offbike);
+      }
+      const errors = [];
+      for (const input of form.querySelectorAll('input[type=number]')) {
+        const invalid = !input.validity.valid || (input.id === 'traffic' && !Number.isSafeInteger(traffic));
+        input.setAttribute('aria-invalid', invalid);
+        if (invalid) errors.push(input.labels[0].querySelector('span').firstChild.textContent.trim());
+      }
+      put('error', errors.length ? '请检查' + errors.join('、') + '。结果保留上次有效估算。' : '');
+      if (errors.length) return;
+
+      const snapshot = 64 + 24 * total + 16 * offbike + 16 * traffic;
+      const bits = snapshot * frequency * players * 8 * 1.35;
+      const rooms = Math.ceil(players / human);
+      const perCore = Math.floor(0.6 * 1000 / (30 * cpu));
+      const cores = Math.ceil(rooms / perCore);
+      byId('seats').replaceChildren(...Array.from({ length: total }, (_, index) => {
+        const seat = document.createElement('i');
+        if (index >= human) seat.className = 'ai';
+        return seat;
+      }));
+      put('seat-count', human + ' 真人 · ' + (total - human) + ' AI');
+      put('last-room', '按整房预留容量');
+      if (total === 24 && human === 24) {
+        const readyRooms = Math.min(rooms, Math.floor(players / 21));
+        const waiting = Math.max(0, players - readyRooms * total);
+        const racing = players - waiting;
+        const size = Math.floor(racing / readyRooms);
+        const larger = racing % readyRooms;
+        const distribution = (larger ? format(larger) + ' 间 × ' + (size + 1) + ' 人，' : '') +
+          format(readyRooms - larger) + ' 间 × ' + size + ' 人';
+        put('matchmaking', '纯真人混斗按 21–24 人重排，可开 ' + distribution +
+          (waiting ? '，另有 ' + waiting + ' 人等待补齐。预算含预留房。' : '。'));
+      } else {
+        put('matchmaking', total === 32 ? '32 人仅用于压力测试。' : '本档按允许 AI 补位的快速赛估算。');
+      }
+      put('rooms', format(rooms));
+      put('occupancy', '每房至多 ' + human + ' 名真人');
+      put('cores', format(cores));
+      put('per-core', '每核 ' + perCore + ' 房 · 60% 预算');
+      put('bandwidth', format(Number((bits / (bits >= 1e9 ? 1e9 : 1e6)).toFixed(3))));
+      put('unit', bits >= 1e9 ? 'Gbit/s' : 'Mbit/s');
+      put('packet', format(snapshot) + ' B/包 · 带宽另加 35%');
+      const delta = 16 * offbike * frequency * players * 8 * 1.35;
+      put('offbike-delta', offbike
+        ? '每房 ' + offbike + ' 人离车，每包比全员骑行多 ' + 16 * offbike + ' B，全服快照下行多 ' +
+          format(Number((delta / 1e6).toFixed(3))) + ' Mbit/s（含余量）。'
+        : '全员骑行。每多一人离车，每份快照增加 16 B 步行者状态。');
+      drawComparison(players, total, human, perCore);
+
+      put('size-calc', '64 + 24 × ' + total + ' + 16 × ' + offbike + ' + 16 × ' + format(traffic) + ' = ' + format(snapshot) + ' B。');
+      put('band-calc', format(snapshot) + ' × ' + frequency + ' × ' + format(players) + ' × 8 × 1.35 = ' + format(bits) + ' bit/s。');
+      put('rooms-calc', format(players) + ' ÷ ' + human + ' 向上取整得 ' + format(rooms) + ' 间。');
+      put('core-calc', '600 ÷ (30 × ' + cpu + ') 向下取整得每核 ' + perCore + ' 间。');
+      put('total-calc', format(rooms) + ' ÷ ' + perCore + ' 向上取整得 ' + format(cores) + ' 核。');
+    }
+    form.addEventListener('input', event => {
+      if (event.target.name === 'total') {
+        const human = byId('human');
+        const offbike = byId('offbike');
+        const total = Number(event.target.value);
+        if (human.valueAsNumber === Number(human.max) || human.valueAsNumber > total) human.value = total;
+        if (offbike.valueAsNumber > total) offbike.value = total;
+      }
+      render();
+    });
+    form.addEventListener('reset', () => setTimeout(render, 0));
+    form.addEventListener('submit', event => event.preventDefault());
+    for (const button of presets) {
+      button.addEventListener('click', () => {
+        form.elements.total.value = button.dataset.total;
+        byId('human').value = button.dataset.human;
+        byId('offbike').value = button.dataset.offbike;
+        render();
+      });
+    }
+    render();
+  </script>
+</body>
+</html>
