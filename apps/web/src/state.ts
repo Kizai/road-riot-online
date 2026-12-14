@@ -1,6 +1,9 @@
 import simUrl from './sim.wasm?url'
+export const UTILITY = 2048
+export const ACTION_MASK = 16 | 32 | 64 | UTILITY
 export type Vehicle = { id: number; s: number; x: number; v: number }
 export type Rider = Vehicle & {
+  kit: number
   lean: number
   mode: string
   rs: number
@@ -19,6 +22,8 @@ export type Rider = Vehicle & {
   skid: number
   risk: number
   police: boolean
+  wanted: number
+  custody: number
   back: boolean
   side: number
   finish: number
@@ -31,6 +36,8 @@ export type Frame = {
   riders: Rider[]
   traffic: (Vehicle & { kind: string })[]
   items: { id: number; s: number; x: number; power: number }[]
+  hazards: { id: number; s: number; x: number; power: number; ticks: number }[]
+  walkers: { id: number; s: number; x: number; dir: number; down: number }[]
   events: RaceEvent[]
 }
 export interface RaceEvent {
@@ -61,6 +68,13 @@ export enum Cue {
   Escape,
   Skid,
   SlideOut,
+  Spikes,
+  Nova,
+  Frost,
+  SpikesHit,
+  NovaHit,
+  FrostHit,
+  Detained,
 }
 const modes = ['ride', 'fall', 'run', 'lift', 'push', 'busted', 'finish', 'retired']
 const actions = ['', 'punch', 'kick', 'item']
@@ -87,7 +101,7 @@ export function unpack(packet: ArrayBuffer, seat: number): Frame {
       v: data.getInt16(offset - 2, true) / 100,
     }
   }
-  if (byte() !== 3) throw Error('比赛版本不兼容，请刷新')
+  if (byte() !== 4) throw Error('比赛版本不兼容，请刷新')
   const count = byte(),
     done = !!byte(),
     tick = int(),
@@ -114,10 +128,15 @@ export function unpack(packet: ArrayBuffer, seat: number): Frame {
       risk = byte() / 255,
       air = byte() / 20,
       vy = data.getInt8(offset++) / 6,
+      wanted = byte(),
+      custody = byte(),
       r = mode === 'ride' ? p : point()
     return {
       id,
       ...p,
+      wanted,
+      custody,
+      kit: flags >> 4,
       lean,
       mode,
       stability,
@@ -150,12 +169,21 @@ export function unpack(packet: ArrayBuffer, seat: number): Frame {
     const s = data.getInt32(offset, true) / 100
     return Math.abs(s - me.s) < 480 || Math.abs(s - me.rs) < 480
   }
+  const hazards: Frame['hazards'] = []
+  const walkers: Frame['walkers'] = []
   const traffic: Frame['traffic'] = [],
     items: Frame['items'] = []
   for (let i = 0; i < cars; i++) {
     const id = short(),
-      kind = kinds[byte()]
-    if (visible()) traffic.push({ id, kind, ...point() })
+      type = byte(),
+      kind = kinds[type]
+    if (visible() && type >= 6 && type <= 8) {
+      const { s, x, v } = point()
+      hazards.push({ id, s, x, power: type, ticks: v })
+    } else if (visible() && type === 4) {
+      const { s, x, v } = point()
+      walkers.push({ id, s, x, dir: Math.sign(v), down: Math.abs(v) - 1 })
+    } else if (visible()) traffic.push({ id, kind, ...point() })
     else offset += 8
   }
   for (let i = 0; i < drops; i++) {
@@ -172,11 +200,12 @@ export function unpack(packet: ArrayBuffer, seat: number): Frame {
     target: byte(),
   }))
   if (offset !== data.byteLength) throw Error('比赛数据异常，请刷新')
-  return { tick, length, done, riders, traffic, items, events }
+  return { tick, length, done, riders, traffic, items, hazards, walkers, events }
 }
 export type Engine = {
   memory: WebAssembly.Memory
   reset(count: number, humans: number, seed: number): void
+  configure(route: number, kit: number): void
   advance(mask: number): void
   snapshot_ptr(): number
   snapshot_len(): number

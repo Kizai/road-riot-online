@@ -1,8 +1,8 @@
 import { Cue, type Frame } from './state'
-import { stageAt } from './course'
+import { sectionAt } from './course'
 
 // All layers are pre-mixed once per cue. One BufferSource per event even for a pileup.
-const checkpoint = Cue.SlideOut + 1
+const checkpoint = Cue.Detained + 1
 const rate = 24000
 const tau = Math.PI * 2
 function sample(ctx: AudioContext, cue: number) {
@@ -138,6 +138,23 @@ function sample(ctx: AudioContext, cue: number) {
       grit(0, 0.75, 860, 5800, 0.99, 0.2, 3.4)
       note(0, 109, 468, 0.59, 0.25)
       break
+    case Cue.SpikesHit:
+      for (let i = 0; i < 4; i++) grit(i * 0.046, 0.17, 6000, 550, 0.72, 0.063)
+      slam(0, 193, 0.75)
+      break
+    case Cue.NovaHit:
+      slam(0, 88, 1)
+      grit(0.01, 0.62, 4700, 110, 0.92, 0.18)
+      break
+    case Cue.FrostHit:
+      for (let i = 0; i < 6; i++) note(i * 0.036, 1900 + i * 215, 580, 0.32, 0.22)
+      break
+    case Cue.Spikes:
+    case Cue.Nova:
+    case Cue.Frost:
+      note(0, 810, 240, 0.25, 0.5)
+      note(0.09, 415, 140, 0.33, 0.32)
+      break
     case Cue.PulseHit:
       slam(0, 152, 0.84)
       break
@@ -210,7 +227,7 @@ export class Impacts {
     if (!me || this.tick === f.tick) return
     const last = f.tick < this.tick ? -1 : this.tick
     this.tick = f.tick
-    const stage = stageAt(me.s)
+    const stage = sectionAt(me.s)
     if (on && last >= 0 && stage > this.stage) this.sound(checkpoint, 0.52)
     this.stage = stage
     if (!on) return
@@ -231,6 +248,7 @@ export class Impacts {
       const hit =
         (e.kind >= Cue.PunchHit && e.kind <= Cue.Down) ||
         (e.kind >= Cue.PulseHit && e.kind <= Cue.Bump) ||
+        (e.kind >= Cue.SpikesHit && e.kind <= Cue.FrostHit) ||
         e.kind === Cue.PoliceHit
       if (own && hit) this.duck()
       const level = own ? (hit ? 0.92 : 0.78) : 0.34 / (1 + d * 0.16)

@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+riot-sim = {path="../../crates/sim"}
 anyhow = "1"
 argon2 = "0.5"
 axum = "0.8"

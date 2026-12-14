@@ -1,5 +1,11 @@
 # 湾岸长途赛实机素材与美术目标
 
+## 海底隧道与追捕
+
+`SHOTS=/tmp/rr-showcase npm run test:tour` 使用游戏 WASM 计算的帧，在 Chrome 回放并截图。榜单示例来自开发库的测试账号。
+
+[海底隧道](undersea/tunnel.jpg) · [近身交锋](undersea/duel.jpg) · [护盾](undersea/shield.jpg) · [加速与追捕](undersea/boost.jpg) · [路障](undersea/hazard.jpg) · [赛道最快](undersea/board.jpg)
+
 ## 四季版
 
 以下图片取自 1280 × 720 的 Chrome 游戏画面。比赛由本项目 WASM 驱动，截图取自赛程测试回放和实际渲染录屏。文档素材不进入前端构建。

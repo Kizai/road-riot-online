@@ -1,5 +1,5 @@
 import * as T from 'three'
-import { STAGE_LENGTH } from './course'
+import { STAGE_LENGTH, frost } from './course'
 
 function texture(data: Uint8Array, w: number, h: number) {
   const map = new T.DataTexture(data, w, h)
@@ -162,7 +162,7 @@ const projectPlate = `
   #ifdef USE_INSTANCING
     fixture = instanceMatrix;
   #endif
-  vFrost=smoothstep(${STAGE_LENGTH * 6 - 112}.0,${STAGE_LENGTH * 6 + 112}.0,-fixture[3].z)
+  vFrost=uFrost[int(clamp(floor(-fixture[3].z/${STAGE_LENGTH}.0),0.,7.))]
           * smoothstep(.46,.94,normalize(mat3(fixture)*normal).y);
   vec3 sizeM = vec3(length(fixture[0].xyz), length(fixture[1].xyz), length(fixture[2].xyz));
   vec3 tangentU = vec3(normal.z + abs(normal.y), 0., -normal.x);
@@ -257,9 +257,11 @@ export function detailMaterial(): T.MeshStandardMaterial {
   const panels = freight(),
     weather = mineralGrain
   material.onBeforeCompile = (shader) => {
+    shader.uniforms.uFrost = { value: frost }
     shader.uniforms.uFreight = { value: panels }
     shader.uniforms.uPatina = { value: weather }
     shader.vertexShader =
+      'uniform float uFrost[8];\n' +
       varyings +
       shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n' + projectPlate)
     shader.fragmentShader =

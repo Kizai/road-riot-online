@@ -1,7 +1,7 @@
-import { COURSE_LENGTH, STAGE_LENGTH } from './course'
+import { COURSE_LENGTH, stageAt } from './course'
 export const climates = ['春雨', '盛夏', '秋风', '冬雪']
 export const hazards = ['', '积水', '湿叶', '冰面']
-export const seasonAt = (s: number) => Math.min(3, Math.max(0, Math.floor(s / (2 * STAGE_LENGTH))))
+export const seasonAt = (s: number) => Math.floor(stageAt(s) / 2)
 // Mirrors sim::surface::patch. The renderer needs these coordinates before
 // the worker has started. crates/sim/tests/surface.mjs checks all cells
 // and the crest profile against native Rust.
@@ -24,7 +24,7 @@ export function surfaceAt(s: number, x: number) {
 export function crestHeight(s: number) {
   const index = Math.floor(Math.max(0, s) / 768),
     centre = index * 768 + 384
-  const stage = Math.floor(centre / STAGE_LENGTH)
+  const stage = stageAt(centre)
   if (centre < 1024 || stage === 6 || centre > COURSE_LENGTH - 150 || (stage !== 5 && index % 2 === 0))
     return 0
   const d = (s - centre) / 79

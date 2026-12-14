@@ -84,7 +84,7 @@ fn timed_powers_expire_at_the_simulation_tick_and_boost_respects_speed_limit() {
 }
 
 #[test]
-fn shield_spends_one_charge_without_confirming_a_hit() {
+fn shield_blocks_repeated_contacts_until_expiry() {
     let (mut w, _) = with_pickup(2, 2);
     w.riders[1].x = 3.6;
     w.step(&[L, J]);
@@ -92,8 +92,12 @@ fn shield_spends_one_charge_without_confirming_a_hit() {
     assert!(w.events.contains(&Event::new(w.tick, Cue::Block, 0, 0)));
     assert!(!w.events.iter().any(|e| e.kind == Cue::PunchHit as u8));
     assert_eq!(w.riders[0].stability, 100.);
-    assert_eq!(w.riders[0].shield, 0);
+    assert_eq!(w.riders[0].shield, 178);
     wait(&mut w, 12);
+    w.step(&[0, J]);
+    wait(&mut w, 2);
+    assert_eq!(w.riders[0].stability, 100.);
+    wait(&mut w, 180);
     w.step(&[0, J]);
     wait(&mut w, 2);
     assert_eq!(w.riders[0].stability, 65.);
@@ -116,6 +120,7 @@ fn pulse_hits_only_eligible_riders_within_eight_metres_once() {
         [
             Event::new(released, Cue::Pulse, 0, 0),
             Event::new(released, Cue::PulseHit, 0, 1),
+            Event::new(released + 1, Cue::Siren, 0, 0),
         ]
     );
     assert_eq!(w.riders[1].stability, 70.);
@@ -145,10 +150,13 @@ fn swing_hit_and_knockdown_have_independent_twelve_tick_windows() {
         let down = Event::new(start + delay, Cue::Down, 1, 0);
         assert_eq!(w.riders[1].mode, Mode::Fall);
         wait(&mut w, 11 - delay);
-        assert_eq!(w.events, [attack, contact, down]);
+        let siren = Event::new(start + delay + 1, Cue::Siren, 0, 0);
+        assert_eq!(w.events, [attack, contact, down, siren]);
         w.step(&[]);
         wait(&mut w, delay - 1);
-        assert_eq!(w.events, [contact, down]);
+        assert_eq!(w.events, [contact, down, siren]);
+        w.step(&[]);
+        assert_eq!(w.events, [siren]);
         w.step(&[]);
         assert!(w.events.is_empty());
     }
@@ -163,7 +171,7 @@ fn a_crash_drops_the_original_power_once_and_another_rider_can_collect_it() {
         r.x = EDGE - 0.01;
         r.v = 40.;
         r.lean = 1.;
-        r.shield = 40;
+        r.shield = 0;
         r.boost = 40;
         w.step(&[W | D]);
         let r = &w.riders[0];
@@ -182,4 +190,121 @@ fn a_crash_drops_the_original_power_once_and_another_rider_can_collect_it() {
         assert!(w.riders[1].item);
         assert!(!w.items.iter().any(|p| p.id == id));
     }
+}
+
+#[test]
+fn gear_survives_repeated_actions_a_fall_and_remount() {
+    for kit in [3, 7, 11, 12] {
+        let mut w = World::new(1, 1, 42);
+        w.configure(Route::parse(1).unwrap(), &[kit]);
+        let count = w.items.len();
+        wait(&mut w, OPENING);
+        for side in [LEFT_HIT, RIGHT_HIT] {
+            w.step(&[L | side]);
+            assert_eq!(w.riders[0].action, Action::Item);
+            assert!(!w.riders[0].item);
+            wait(&mut w, 22);
+        }
+        w.riders[0].crash(1.);
+        for _ in 0..300 {
+            let input = w.bot_input(&w.riders[0]);
+            w.step(&[input]);
+            if w.riders[0].mode == Mode::Ride {
+                break;
+            }
+        }
+        assert_eq!(w.riders[0].mode, Mode::Ride);
+        assert_eq!(w.items.len(), count);
+        assert_eq!(w.riders[0].kit, kit);
+        wait(&mut w, 90);
+        w.step(&[L]);
+        assert_eq!(w.riders[0].action, Action::Item);
+    }
+}
+
+#[test]
+fn permanent_gear_and_collectible_slots_are_independent() {
+    let mut w = World::new(1, 1, 18);
+    w.configure(Route::default(), &[6]);
+    wait(&mut w, OPENING);
+    let r = &w.riders[0];
+    for item in &mut w.items[..2] {
+        item.s = r.s;
+        item.x = r.x;
+    }
+    let gold = w.items[0].id;
+    w.step(&[]);
+    assert_eq!(w.items[0].id, gold);
+    assert_eq!(w.riders[0].power, 2);
+    w.step(&[L]);
+    assert_eq!(w.riders[0].action, Action::Item);
+    assert_eq!(w.riders[0].power, 2);
+    w.step(&[U]);
+    assert_eq!(w.riders[0].shield, 180);
+    assert_eq!(w.riders[0].power, 0);
+    wait(&mut w, 24);
+    w.step(&[L]);
+    assert_eq!(w.riders[0].action, Action::Item);
+    w.items[1].s = w.riders[0].s;
+    w.items[1].x = w.riders[0].x;
+    w.step(&[]);
+    assert_eq!(w.riders[0].power, 3);
+    let count = w.items.len();
+    w.riders[0].crash(-1.);
+    w.step(&[]);
+    assert_eq!(w.riders[0].power, 0);
+    assert_eq!(w.items.len(), count + 1);
+    assert!(w.riders[0].has_gear());
+}
+
+#[test]
+fn barriers_trigger_once_and_shield_works_on_all_three() {
+    for power in 6..=8 {
+        for protected in [true, false] {
+            let (mut w, _) = with_pickup(2, power);
+            w.riders[0].s = 200.;
+            w.riders[1].s = 190.;
+            w.riders[1].x = w.riders[0].x;
+            w.riders[1].v = 30.;
+            w.riders[1].shield = if protected { 60 } else { 0 };
+            w.step(&[L]);
+            assert_eq!(w.hazards.len(), 1);
+            wait(&mut w, 9);
+            assert!(w.hazards.is_empty());
+            let cue = if protected {
+                Cue::Block as u8
+            } else {
+                power + 18
+            };
+            assert_eq!(w.events.iter().filter(|e| e.kind == cue).count(), 1);
+            assert_eq!(w.riders[0].wanted, u8::from(!protected));
+        }
+    }
+}
+
+#[test]
+fn patrol_targets_attacker_and_detains_after_continuous_contact() {
+    let (mut w, _) = with_pickup(2, 1);
+    w.riders[1].x = 3.6;
+    w.step(&[0, J]);
+    wait(&mut w, 3);
+    assert!(w.riders[1].police);
+    assert!(!w.riders[0].police);
+    wait(&mut w, 10 * HZ);
+    assert_eq!(w.riders[1].mode, Mode::Busted);
+    assert_eq!(w.riders[1].custody, 100);
+    assert_eq!(w.riders[0].mode, Mode::Ride);
+}
+#[test]
+fn shield_absorbs_head_on_traffic_without_spending_remaining_time() {
+    let mut w = World::new(1, 1, 7);
+    w.riders[0].x = -2.;
+    w.riders[0].v = 48.;
+    w.riders[0].shield = 125;
+    let car = w.traffic.iter_mut().find(|t| t.x == -2.).unwrap();
+    car.s = 4.;
+    w.step(&[W]);
+    assert_eq!(w.riders[0].mode, Mode::Ride);
+    assert_eq!(w.riders[0].shield, 124);
+    assert!(w.events.iter().any(|e| e.kind == Cue::Block as u8));
 }

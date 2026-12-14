@@ -12,7 +12,7 @@ mod sim;
 mod surface;
 
 use serde_json::json;
-use sim::{Rider, LENGTH, STAGE_LENGTH};
+use sim::{Rider, Route, LENGTH, STAGE_LENGTH};
 use std::io;
 
 fn crest_at(rider: &mut Rider, s: f32) -> f32 {
@@ -30,7 +30,7 @@ fn crest_at(rider: &mut Rider, s: f32) -> f32 {
 fn main() -> serde_json::Result<()> {
     let patches: Vec<_> = (0..=LENGTH as usize / 96 + 1)
         .map(|index| {
-            surface::patch(index).map(|p| {
+            surface::patch_on(Route::default(), index).map(|p| {
                 json!({
                     "s": p.s, "x": p.x, "kind": p.kind,
                     "halfLength": p.half_length, "halfWidth": p.half_width

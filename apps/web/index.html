@@ -22,6 +22,11 @@
             </svg>
             <span id="sound-state">开启声音</span>
           </button>
+          <button id="ranking" class="round" aria-label="排行榜" title="排行榜">
+            <svg viewBox="0 0 24 24">
+              <path d="M7 4h10v5a5 5 0 0 1-10 0ZM7 6H3v2q0 4 5 4m9-6h4v2q0 4-5 4M12 14v5m-5 1h10" /></svg
+            ><span>排行榜</span>
+          </button>
           <button id="help" class="round" aria-label="操作说明" title="操作说明">?</button>
           <button id="account">
             <svg viewBox="0 0 24 24">
@@ -34,12 +39,16 @@
       <section class="hero">
         <div class="eyebrow"><i></i> 湾岸公路系列赛 <b>01</b></div>
         <h1>狂飙<span>街斗</span></h1>
-        <p class="route">
-          <svg viewBox="0 0 24 24">
-            <path d="M12 22s8-8 8-13a8 8 0 1 0-16 0c0 5 8 13 8 13Z" />
-            <circle cx="12" cy="9" r="2.7" /></svg
-          >湾岸长途赛 <em></em> 40.96 KM <em></em> 四季 8 段
-        </p>
+        <div class="pit">
+          <button id="choose-route" class="route">
+            <svg viewBox="0 0 24 24"><path d="M5 19 19 5M5 19a3 3 0 1 0 0 .01M19 5a3 3 0 1 0 0 .01" /></svg
+            ><span id="chosen">晚潮港</span> <em></em><span id="km">5.12 KM</span><b>换路线 ›</b>
+          </button>
+          <button id="shop">
+            <svg viewBox="0 0 24 24"><path d="M3 10v11h18V10M2 10l3-7h14l3 7H2ZM9 21v-7h6v7" /></svg>商店
+          </button>
+        </div>
+        <div id="loadout" hidden></div>
         <div class="menu">
           <button id="solo" class="hot action" disabled>
             单机开跑 <small id="solo-desc">准备中</small><b>»</b>
@@ -70,7 +79,7 @@
         <span id="network">正在连接</span
         ><span class="foot-help"
           ><kbd>W</kbd> 加速 <kbd>A</kbd><kbd>D</kbd> 转向 <kbd>J</kbd><kbd>K</kbd> 交锋</span
-        ><strong>COASTAL RUN &nbsp; / &nbsp; 01–08</strong>
+        ><strong id="foot-route">COASTAL RUN</strong>
       </footer>
     </main>
     <section id="hud" hidden>
@@ -96,11 +105,12 @@
       <div class="bottom-left">
         <div id="clock"></div>
         <div class="balance"><span id="balance-fill"></span></div>
-        <small><span class="bal-label">平衡</span> <span id="item"></span></small>
+        <small><span class="bal-label">平衡</span> <span id="item"></span><span id="pickup"></span></small>
       </div>
       <div id="moves">
         <span><kbd>Q</kbd><kbd>E</kbd> 左右拳</span><span><kbd>Z</kbd><kbd>C</kbd> 左右踢</span
-        ><span><kbd>L</kbd> 道具</span>
+        ><span><kbd>L</kbd> <span id="use-label">道具</span></span
+        ><span id="use-utility" hidden><kbd>U</kbd> 补给</span>
       </div>
       <div class="bottom-right"><b id="speed"></b><small>KM/H</small></div>
       <div id="bike-marker" hidden></div>
@@ -109,10 +119,11 @@
         <div>
           <button data-bit="528">左拳</button><button data-bit="544">左踢</button
           ><button data-bit="4">◀</button><button data-bit="8">▶</button>
+          <button id="touch-utility" data-bit="2048" hidden>补给</button>
         </div>
         <div>
           <button data-bit="1040">右拳</button><button data-bit="1056">右踢</button
-          ><button data-bit="64">道具</button><button data-bit="128">扶</button
+          ><button id="touch-item" data-bit="64">道具</button><button data-bit="128">扶</button
           ><button data-bit="2">刹车</button><button data-bit="1">加速</button>
         </div>
       </div>

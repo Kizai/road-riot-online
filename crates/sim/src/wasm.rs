@@ -75,3 +75,13 @@ pub extern "C" fn predict_ptr() -> *const f32 {
         data.as_ptr()
     })
 }
+
+#[no_mangle]
+pub extern "C" fn configure(code: u32, kit: u8) {
+    let route = crate::Route::parse(code).unwrap_or_default();
+    SIM.with_borrow_mut(|pair| pair.0.configure(route, &[kit]));
+    PREDICT.with_borrow_mut(|(r, _)| {
+        r.route = route;
+        r.kit = kit.min(14);
+    });
+}

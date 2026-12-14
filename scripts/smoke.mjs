@@ -11,6 +11,7 @@ const { values } = parseArgs({
     players: { type: 'string', default: '2' },
     results: { type: 'boolean' },
     finish: { type: 'boolean' },
+    short: { type: 'boolean' },
   },
 })
 const count = Number(values.players)
@@ -62,11 +63,11 @@ async function waitFor(test, label, timeout = 12000) {
   if (failure) throw failure
 }
 
-// Wire v3. Validate the frame, including variable-size dismounted rider records.
+// Wire v4. Validate the frame, including variable-size dismounted rider records.
 function snapshot(peer, bytes) {
-  assert.equal(bytes[0], 3)
+  assert.equal(bytes[0], 4)
   assert.equal(bytes[1], count)
-  assert.equal(bytes.readUInt16LE(7), 40960)
+  assert.equal(bytes.readUInt16LE(7), values.short ? 5120 : 40960)
   const tick = bytes.readUInt32LE(3)
   assert(tick > peer.tick, '权威 tick 未推进')
   peer.tick = tick
@@ -83,11 +84,11 @@ function snapshot(peer, bytes) {
       // First frame after reconnect can be the previous connection's cached frame.
       if (ack > 0 && ack <= peer.seq) peer.ack = ack
     }
-    cursor += 30 + (bytes[cursor + 9] ? 8 : 0)
+    cursor += 32 + (bytes[cursor + 9] ? 8 : 0)
   }
   cursor += bytes.readUInt16LE(9) * 11
   for (let i = 0; i < bytes.readUInt16LE(11); i++, cursor += 10) {
-    assert([100, 200, 300, 400, 500].includes(bytes.readInt16LE(cursor + 8)))
+    assert([100, 200, 300, 400, 500, 600, 700, 800].includes(bytes.readInt16LE(cursor + 8)))
   }
   assert.equal(bytes.length, cursor + bytes.readUInt16LE(13) * 4)
   for (; cursor < bytes.length; cursor += 4) {
@@ -101,6 +102,7 @@ function join(cookie, room) {
   const url = new URL('/api/race', origin)
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
   url.searchParams.set('mode', mode)
+  if (values.short) url.searchParams.set('route', '3')
   if (room) url.searchParams.set('room', room)
   const ws = new WebSocket(url, { origin, headers: { Cookie: cookie }, handshakeTimeout: 6000 })
   const peer = { ws, tick: 0, seq: 0, ack: 0 }
@@ -186,7 +188,7 @@ try {
     await waitFor(() => host.end, '冲线后结算', 2105000)
     assert(host.chased && host.end.saved && host.end.results[0][0] === 1)
     const finish = host.end.results[0][1]
-    assert(finish > 600 && finish < 2100)
+    assert(finish > (values.short ? 70 : 600) && finish < 2100)
     for (const [i, cookie] of cookies.entries()) {
       const { body } = await api('results', cookie)
       assert.equal(body.results.length, 1)
@@ -194,6 +196,14 @@ try {
       assert.equal(row.matchId, host.end.matchId)
       assert.equal(row.rank, i + 1)
       assert.equal(row.finishSeconds, i === 0 ? finish : 0)
+      const best = (
+        await api('leaderboard?route=' + (values.short ? '3' : '12345678'), cookie)
+      ).body.entries.find((e) => e.mine)
+      if (i === 0) {
+        assert.equal(best.online, true)
+        assert.equal(best.value, Math.round(finish * 1000))
+      } else assert.equal(best, undefined)
+      assert.equal((await api('garage', cookie)).body.credits, i === 0 ? 1500 : 1200)
     }
     console.log('巡警追逐、冲线和退出者的战绩一致，首名用时', finish.toFixed(3), '秒')
   } else players.forEach(leave)

@@ -20,7 +20,7 @@ for (let i = 1; i <= 161; i++) {
   if (i >= 86 && !(i % 2)) fight.push(read())
 }
 const events = new Set(fight.flatMap((f) => f.events.map((e) => e.tick + '=' + e.kind)))
-assert.deepEqual([...events], ['91=1', '93=4', '115=1', '117=4', '139=2', '143=5', '143=7'])
+assert.deepEqual([...events], ['91=1', '93=4', '94=16', '115=1', '117=4', '139=2', '143=5', '143=7'])
 const entries = Array.from({ length: 8 }, () => [])
 const poses = [],
   stages = new Set(),
@@ -54,6 +54,11 @@ while (!f.done && f.tick < 63000) {
   ).length
   const patrol = f.traffic.find((t) => t.kind === 'police')
   for (const [name, keep] of [
+    ['crosswalk', f.walkers.some((w) => w.s - p.s > 14 && w.s - p.s < 18 && Math.abs(w.x) < 5 && !w.down)],
+    ['tunnel', p.s > 2160 && p.s < 2400 && p.mode === 'ride'],
+    ['shield', p.shield > 90],
+    ['boost', p.boost > 90],
+    ['hazard', f.hazards.some((h) => h.s > p.s + 8 && h.s < p.s + 13)],
     ['air', p.air > 2],
     ['slip', Math.abs(p.skid) > 0.52],
     ['tumble', p.mode === 'fall' && p.phase > 0.29 && p.phase < 0.41],
@@ -96,10 +101,24 @@ console.log({
 })
 assert.equal(f.length, 40960)
 assert.equal(poses.length, 8)
-for (const name of ['duel', 'tumble', 'air', 'patrol', 'slip', 'contact', 'skill'])
+for (const name of [
+  'tunnel',
+  'hazard',
+  'shield',
+  'boost',
+  'crosswalk',
+  'duel',
+  'tumble',
+  'air',
+  'patrol',
+  'slip',
+  'contact',
+  'skill',
+])
   assert(moments.has(name), 'Missing gameplay moment: ' + name)
-assert.equal(pursuits.size, 8)
-assert.equal(powers.size, 5)
+// Patrols can now pursue other aggressors instead of always following the player.
+assert(pursuits.size >= 2)
+assert.equal(powers.size, 8)
 assert(finish > 600 && finish < 2100)
 assert.equal(f.riders[0].mode, 'finish')
 if (!process.env.SIM_ONLY) {
@@ -121,6 +140,7 @@ if (!process.env.SIM_ONLY) {
     })
     await p.addInitScript(() => {
       localStorage.setItem('rro.music', '0')
+      localStorage.setItem('rro.route', '12345678')
       const post = Worker.prototype.postMessage
       Worker.prototype.postMessage = function (data, ...args) {
         if (data?.init) {
@@ -142,6 +162,16 @@ if (!process.env.SIM_ONLY) {
     })
     await p.goto(url + '/play/?stats')
     await p.waitForSelector('#boot', { state: 'hidden', timeout: 40000 })
+    await p.click('#ranking')
+    await p.selectOption('#board-route', '3')
+    await p.waitForFunction(() => !document.getElementById('standings').textContent.includes('读取'))
+    assert(!/失败|不可用/.test(await p.innerText('#standings')))
+    if (dir) await p.screenshot({ path: join(dir, 'board.jpg') })
+    await p.click('#points')
+    await p.waitForFunction(() => !document.getElementById('standings').textContent.includes('读取'))
+    assert(await p.isHidden('#board-route'))
+    if (dir) await p.screenshot({ path: join(dir, 'points.jpg') })
+    await p.click('#close')
     await p.click('#solo')
     await p.evaluate(async (frames) => {
       for (const frame of frames) {
@@ -149,9 +179,9 @@ if (!process.env.SIM_ONLY) {
         await new Promise((r) => setTimeout(r, 67))
       }
     }, fight)
-    assert.deepEqual(await p.evaluate(() => window.contacts), [0.78, 0.78, 0.78, 0.78, 0.78, 0.78, 1.4])
+    assert.deepEqual(await p.evaluate(() => window.contacts), [0.78, 0.78, 0.78, 0.78, 0.78, 0.78, 0.78, 1.4])
     assert.equal(await p.innerText('#feedback'), '击倒对手')
-    console.log('15 Hz delivery: six swings or impacts and one knockdown, each played once.')
+    console.log('15 Hz delivery: six swings or impacts, one siren and one knockdown, each played once.')
     await p.click('#pause')
     await p.click('#exit')
     await p.selectOption('#count', '24')
@@ -205,7 +235,7 @@ if (!process.env.SIM_ONLY) {
     await p.evaluate((frame) => window.deliver(frame), f)
     await p.waitForFunction(() => window.raceStats.state === 'end')
     assert(await p.isHidden('#hud'))
-    assert.equal(await p.evaluate(() => Number(localStorage.getItem('rro.best.seasons-v3.24'))), finish)
+    assert.equal(await p.evaluate(() => Number(localStorage.getItem('rro.best.v4.12345678.24.0'))), finish)
     if (dir) await p.screenshot({ path: join(dir, 'finish.jpg'), quality: 91 })
     if (dir) {
       await p.click('#again')

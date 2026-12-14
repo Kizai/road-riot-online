@@ -32,6 +32,13 @@ pub enum Cue {
     Escape,
     Skid,
     SlideOut,
+    Spikes,
+    Nova,
+    Frost,
+    SpikesHit,
+    NovaHit,
+    FrostHit,
+    Detained,
 }
 impl Cue {
     pub(crate) fn swing(a: Action) -> Self {
@@ -55,7 +62,11 @@ impl Cue {
             2 => Self::Shield,
             3 => Self::Boost,
             4 => Self::Restore,
-            _ => Self::Pulse,
+            5 => Self::Pulse,
+            6 => Self::Spikes,
+            7 => Self::Nova,
+            8 => Self::Frost,
+            _ => unreachable!(),
         }
     }
 }

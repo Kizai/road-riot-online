@@ -1,5 +1,6 @@
 //! Accounts and authoritative race results. Clients may only read their own history.
 mod accounts;
+mod garage;
 mod google;
 mod session;
 
@@ -22,7 +23,8 @@ use tokio::sync::Semaphore;
 pub struct Platform {
     db: PgPool,
     redis: ConnectionManager,
-    origin: HeaderValue,
+    origins: Vec<HeaderValue>,
+    replay: Arc<Semaphore>,
     secure: bool,
     google: Option<Arc<google::Google>>,
     hashing: Arc<Semaphore>,
@@ -72,7 +74,24 @@ impl From<(String, String, String)> for User {
     }
 }
 
+fn allowed_origins(mut origin: reqwest::Url) -> anyhow::Result<Vec<HeaderValue>> {
+    let mut values = vec![origin.origin().ascii_serialization().parse()?];
+    let other = match origin.host_str() {
+        Some("localhost") => "127.0.0.1",
+        Some("127.0.0.1") => "localhost",
+        _ => return Ok(values),
+    };
+    origin.set_host(Some(other))?;
+    values.push(origin.origin().ascii_serialization().parse()?);
+    Ok(values)
+}
 impl Platform {
+    pub fn accepts(&self, headers: &HeaderMap) -> bool {
+        headers
+            .get(header::ORIGIN)
+            .is_some_and(|o| self.origins.contains(o))
+    }
+
     pub async fn connect() -> anyhow::Result<Self> {
         let origin = reqwest::Url::parse(&env::var("APP_ORIGIN")?)?;
         anyhow::ensure!(
@@ -110,7 +129,8 @@ impl Platform {
             db,
             redis,
             google,
-            origin: origin.origin().ascii_serialization().parse()?,
+            origins: allowed_origins(origin.clone())?,
+            replay: Arc::new(Semaphore::new(2)),
             secure: origin.scheme() == "https",
             hashing: Arc::new(Semaphore::new(4)),
         })
@@ -123,8 +143,15 @@ impl Platform {
             .route("/api/auth/google", post(google::login))
             .route("/api/auth/logout", post(session::logout))
             .route("/api/auth/me", get(session::me))
+            .route("/api/garage", get(garage::view).post(garage::purchase))
+            .route("/api/solo/start", post(garage::start))
+            .route(
+                "/api/solo/finish",
+                post(garage::finish).layer(DefaultBodyLimit::max(340000)),
+            )
             .route("/api/health", get(health))
             .route("/api/results", get(results))
+            .route("/api/leaderboard", get(leaderboard))
             .layer(DefaultBodyLimit::max(16 * 1024))
             .layer(middleware::from_fn_with_state(self.clone(), protect))
             .with_state(self.clone())
@@ -140,6 +167,7 @@ impl Platform {
     pub async fn save_results(
         &self,
         match_id: &str,
+        route: u32,
         results: &[(String, i32, f64)],
     ) -> anyhow::Result<()> {
         if results.is_empty() {
@@ -157,14 +185,27 @@ impl Platform {
         let ranks: Vec<_> = results.iter().map(|r| r.1).collect();
         let times: Vec<_> = results.iter().map(|r| r.2).collect();
         sqlx::query(
-            "INSERT INTO rro_results(match_id,user_id,rank,finish_seconds)
+            "WITH fresh AS (INSERT INTO rro_results(match_id,user_id,rank,finish_seconds)
              SELECT $1, * FROM UNNEST($2::text[], $3::int[], $4::float8[])
-             ON CONFLICT (match_id, user_id) DO NOTHING",
+             ON CONFLICT (match_id,user_id) DO NOTHING RETURNING user_id, rank, finish_seconds)
+             , scored AS (
+                SELECT user_id, round(finish_seconds*1000)::int AS ms,
+                    CASE WHEN rank<=3 THEN 300 ELSE 200 END AS reward
+                FROM fresh WHERE finish_seconds>0
+             ), paid AS (
+                UPDATE rro_users u SET credits=credits+s.reward,earned=earned+s.reward
+                FROM scored s WHERE s.user_id=u.id
+             )
+             INSERT INTO rro_best(route,user_id,millis,online)
+             SELECT $5, user_id, ms, true FROM scored
+             ON CONFLICT(route,user_id) DO UPDATE SET millis=EXCLUDED.millis,online=true
+             WHERE EXCLUDED.millis<rro_best.millis",
         )
         .bind(match_id)
         .bind(&users)
         .bind(&ranks)
         .bind(&times)
+        .bind(route as i32)
         .execute(&self.db)
         .await?;
         Ok(())
@@ -174,7 +215,7 @@ impl Platform {
 async fn protect(State(platform): State<Platform>, req: Request, next: Next) -> Api<Response> {
     if req.method() == Method::POST {
         // No cross-origin POSTs, including login CSRF. Do not trust proxy-supplied Host/XFF.
-        if req.headers().get(header::ORIGIN) != Some(&platform.origin) {
+        if !platform.accepts(req.headers()) {
             return Err(Error(StatusCode::FORBIDDEN, "请求来源不匹配"));
         }
         if let Some(ConnectInfo(peer)) = req.extensions().get::<ConnectInfo<SocketAddr>>() {
@@ -234,4 +275,55 @@ async fn results(State(platform): State<Platform>, headers: HeaderMap) -> Api<Js
         })
         .collect();
     Ok(Json(json!({ "results": results })))
+}
+
+#[derive(serde::Deserialize)]
+struct Board {
+    route: Option<u32>,
+}
+
+async fn leaderboard(
+    State(p): State<Platform>,
+    headers: HeaderMap,
+    axum::extract::Query(query): axum::extract::Query<Board>,
+) -> Api<Json<Value>> {
+    let me = p.session(&headers).await?;
+    // Both lists use their matching index and never return account IDs or email.
+    let rows: Vec<(String, i32, Option<bool>, bool)> = match query.route {
+        Some(code) => {
+            riot_sim::Route::parse(code).ok_or(Error(StatusCode::BAD_REQUEST, "无效路线"))?;
+            sqlx::query_as(
+                "SELECT u.nickname,b.millis,b.online,COALESCE(u.id=$1,false)
+                FROM rro_best b JOIN rro_users u ON b.user_id=u.id WHERE route=$2
+                ORDER BY b.millis,b.user_id LIMIT 50",
+            )
+            .bind(me)
+            .bind(code as i32)
+            .fetch_all(&p.db)
+            .await?
+        }
+        None => {
+            sqlx::query_as(
+                "SELECT nickname,earned,NULL::boolean,COALESCE(id=$1,false)
+            FROM rro_users WHERE earned>0 ORDER BY earned DESC,id LIMIT 50",
+            )
+            .bind(me)
+            .fetch_all(&p.db)
+            .await?
+        }
+    };
+    let mut rank = 0;
+    let mut previous = None;
+    let entries: Vec<_> = rows
+        .into_iter()
+        .enumerate()
+        .map(|(i, (nickname, value, online, mine))| {
+            if previous != Some(value) {
+                rank = i + 1;
+                previous = Some(value);
+            }
+            json!({"rank":rank,"nickname":nickname,"value":value,"online":online,"mine":mine})
+        })
+        .collect();
+    Ok(Json(json!({"entries":entries})))
 }

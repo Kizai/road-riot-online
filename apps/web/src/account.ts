@@ -24,24 +24,37 @@ type User = { id: string; email: string; nickname: string }
 type Auth = { user: User | null; googleClientId?: string; googleNonce?: string }
 type Result = { matchId: string; rank: number; finishSeconds: number; createdAt: string }
 let session: Auth = { user: null }
-async function request<T>(url: string, body?: unknown): Promise<T> {
+export const signedIn = () => !!session.user
+let authEpoch = 0
+export async function request<T>(url: string, body?: unknown): Promise<T> {
   const response = await fetch(
     '/api/' + url,
     body
       ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
       : {},
-  )
+  ).catch(() => {
+    throw Error('无法连接账号服务，请确认服务器已启动并联网')
+  })
   const data = await response.json().catch(() => ({ error: '账号服务暂时不可用' }))
-  if (!response.ok) throw Error(data.error || '网络请求失败')
+  if (response.status === 401 && session.user) {
+    session = { user: null }
+    refreshUI()
+  }
+  if (!response.ok || data.error) throw Error(data.error || '网络请求失败')
   return data
 }
 function refreshUI() {
+  authEpoch++
+  window.dispatchEvent(new Event('accountchange'))
   text('who', session.user?.nickname || '登录 / 注册')
 }
 async function refresh() {
+  const current = ++authEpoch
   try {
     if (!navigator.onLine) throw Error('离线')
-    session = await request<Auth>('auth/me')
+    const restored = await request<Auth>('auth/me')
+    if (current !== authEpoch) return
+    session = restored
     refreshUI()
     text('network', '在线服务已连接')
     el('network').classList.add('online')
@@ -75,6 +88,10 @@ async function googleLogin(done: () => void) {
   const holder = el('google')
   await refresh()
   if (!holder.isConnected) return
+  if (!el('network').classList.contains('online')) {
+    holder.textContent = '当前离线，注册和登录需要连接账号服务'
+    return
+  }
   if (!session.googleClientId || !session.googleNonce) {
     holder.textContent = '此服务器尚未配置 Google 登录'
     return
@@ -132,12 +149,16 @@ export function signIn(after: () => void = hide, register = false) {
     e.preventDefault()
     const submit = el('submit') as HTMLButtonElement
     submit.disabled = true
+    text('error', '')
+    authEpoch++
     try {
       session = await request<Auth>(
         'auth/' + (register ? 'register' : 'login'),
         Object.fromEntries(new FormData(form)),
       )
       refreshUI()
+      el('network').classList.add('online')
+      text('network', '在线服务已连接')
       if (form.isConnected) after()
     } catch (e) {
       text('error', (e as Error).message)

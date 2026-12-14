@@ -5,6 +5,10 @@ use serde::Serialize;
 mod ai;
 mod contacts;
 mod events;
+mod hazards;
+mod streets;
+pub use hazards::Hazard;
+pub use streets::{Route, Walker};
 mod rider;
 mod surface;
 mod traffic;
@@ -35,6 +39,9 @@ const E: u32 = 128;
 const SHIFT: u32 = 256;
 const LEFT_HIT: u32 = 512;
 const RIGHT_HIT: u32 = 1024;
+const U: u32 = 2048;
+pub const INPUT_MASK: u16 = (U * 2 - 1) as u16;
+pub const ACTION_MASK: u16 = (J | K | L | U) as u16;
 
 // Stateless randomness: adding a bot or changing draw order cannot perturb the traffic.
 fn mix(mut n: u32) -> u32 {
@@ -64,6 +71,8 @@ pub struct World {
     pub riders: Vec<Rider>,
     pub traffic: Vec<Traffic>,
     pub items: Vec<Item>,
+    pub hazards: Vec<Hazard>,
+    pub walkers: Vec<Walker>,
     pub events: Vec<Event>,
     pub done: bool,
     #[serde(skip)]
@@ -88,7 +97,7 @@ impl World {
                 id,
                 s: 125. + id as f32 * 216.,
                 x: lanes[id % lanes.len()],
-                power: (id % 5 + 1) as u8,
+                power: (id % 8 + 1) as u8,
             })
             .collect();
         // Give the solo player a pack to overtake. Rotate the online grid
@@ -107,7 +116,9 @@ impl World {
             length: LENGTH,
             riders,
             traffic: traffic::spawn(seed),
+            walkers: vec![],
             items,
+            hazards: vec![],
             events: Vec::with_capacity(64),
             done: false,
             seed,
@@ -115,6 +126,7 @@ impl World {
             cutoff: MAX_TIME,
             pursuit: None,
         };
+        world.configure(Route::default(), &[]);
         world.rank();
         world
     }
@@ -173,7 +185,17 @@ impl World {
                     .push(Event::new(self.tick, Cue::power(r.state.used), r.id, r.id));
             }
         }
+        self.chase();
         self.contacts(&before);
+        self.obstacles(&before);
+        for e in self.events.iter().rev().take_while(|e| e.tick == self.tick) {
+            if e.actor != e.target && (matches!(e.kind,4..=6 | 13 | 24..=26)) {
+                let r = &mut self.riders[e.actor as usize];
+                r.wanted = (r.wanted + 1).min(3);
+                r.state.last_offence = self.tick;
+            }
+        }
+        self.crossings(&before);
         self.pickups(&before);
         for r in &mut self.riders {
             if r.mode == Mode::Fall && r.state.ticks == 0 {
@@ -200,8 +222,8 @@ impl World {
             r.attach();
             r.state.progress = r.s;
             let start = before[r.id].0;
-            if start < LENGTH && r.s >= LENGTH {
-                let fraction = (LENGTH - start) / (r.s - start);
+            if start < self.length && r.s >= self.length {
+                let fraction = (self.length - start) / (r.s - start);
                 let millis = ((self.tick as f32 - 1. + fraction) * 1000. / HZ as f32).round();
                 r.finish = millis / 1000.;
                 r.set_mode(Mode::Finish);
@@ -252,6 +274,8 @@ impl World {
             riders: &'a [Rider],
             traffic: Vec<&'a Traffic>,
             items: Vec<&'a Item>,
+            walkers: Vec<&'a Walker>,
+            hazards: Vec<&'a Hazard>,
             events: &'a [Event],
         }
         let p = &self.riders[0];
@@ -262,6 +286,8 @@ impl World {
             done: self.done,
             riders: &self.riders,
             traffic: self.traffic.iter().filter(|t| near(t.s)).collect(),
+            hazards: self.hazards.iter().filter(|h| near(h.s)).collect(),
+            walkers: self.walkers.iter().filter(|w| near(w.s)).collect(),
             items: self.items.iter().filter(|i| near(i.s)).collect(),
             events: &self.events,
         })

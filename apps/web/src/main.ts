@@ -1,10 +1,15 @@
 import './style.css'
+import { FramePacer, MAX_FPS } from './pacing'
+import { tunnelDepth } from './tunnel'
+import { leaderboard } from './leaderboard'
+import { kit, setupGarage, syncGarage, restoreCourse, tool } from './garage'
+import { request, signedIn } from './account'
 import { createScene } from './scene'
 import { GameSound } from './sound'
 import { climates, hazards, seasonAt, surfaceAt, patchAt } from './surface'
 import { updateGauges } from './cluster'
-import { STAGES, STAGE_LENGTH, stageAt, powers, courseTitle, courseKm } from './course'
-import { Cue, engine, unpack, type Frame, type Engine } from './state'
+import { STAGES, STAGE_LENGTH, sectionAt, routeCode, useRoute, powers, courseTitle, courseKm } from './course'
+import { ACTION_MASK, UTILITY, Cue, engine, unpack, type Frame, type Engine } from './state'
 import { click, el, formatTime, hide, panel, setupAccount, signIn, text } from './account'
 
 type Race = 'solo' | 'quick' | 'private' | 'riot'
@@ -41,6 +46,7 @@ let socket: WebSocket | null = null,
   lookBack = false
 let sim: Engine
 let current: Frame | null = null
+let stoppedAt: number | null = null
 const history: Frame[] = []
 let renderTick = 0,
   anchor = 0
@@ -70,6 +76,7 @@ const keys: Record<string, number> = {
   KeyJ: 16,
   KeyK: 32,
   KeyL: 64,
+  KeyU: UTILITY,
   KeyQ: 512 | 16,
   KeyE: 1024 | 16,
   KeyZ: 512 | 32,
@@ -83,25 +90,31 @@ function sendInput() {
   let next = 0
   for (const value of held.values()) next |= value
   if (next === mask) return
-  const edge = next & ~mask & 112
+  const edge = next & ~mask & ACTION_MASK
   if (edge) {
     if (!(next & 1536)) {
       if ((next & 12) === 4) next |= 512
       if ((next & 12) === 8) next |= 1024
     }
-    buffered = (buffered & 112) | edge | (next & 1536)
+    buffered = (buffered & ACTION_MASK) | edge | (next & 1536)
     const rider = current?.riders[seat]
     if (rider && rider.mode === 'ride') {
       const dir = next & 512 ? '左' : next & 1024 ? '右' : ''
-      const label =
-        edge & 64 ? (rider.power ? powers[rider.power].name : '未拾取道具') : dir + (edge & 32 ? '踢' : '拳')
+      const gear = tool(rider.kit)
+      const usingGear = gear && edge & 64
+      const usingPickup = edge & (gear ? UTILITY : 64)
+      const label = usingGear
+        ? gear
+        : usingPickup
+          ? powers[rider.power].name || '未拾取道具'
+          : dir + (edge & 32 ? '踢' : '拳')
       text('input-cue', (current?.tick ?? 0) < 81 ? '起步保护中' : label)
       el('input-cue').classList.toggle('left', !!(next & 512))
       el('input-cue').classList.toggle('right', !!(next & 1024))
       inputUntil = performance.now() + 265
       // Render only anticipation on the local rider. Never predict contacts,
       // pickups or damage. The authoritative state takes over on confirmation.
-      if (current && current.tick >= 90 && !rider.action && (!(edge & 64) || rider.power === 1)) {
+      if (current && current.tick >= 90 && !rider.action && (!usingPickup || rider.power === 1)) {
         let best = Infinity,
           side = rider.side
         for (const other of current.riders) {
@@ -146,7 +159,8 @@ function reset() {
   worker.postMessage({ paused: true })
   const old = socket
   socket = null
-  if (old?.readyState === WebSocket.OPEN && state !== 'end') old.send('leave')
+  if (old?.readyState === WebSocket.OPEN && (state !== 'end' || stoppedAt !== null)) old.send('leave')
+  stoppedAt = null
   old?.close()
   pending = []
   seq = 0
@@ -164,10 +178,15 @@ function reset() {
   el('hud').hidden = true
   el('home').hidden = el('shade').hidden = false
   state = 'home'
+  restoreCourse()
+  best()
   hide()
 }
+let activeKit = 0
+let ticket = ''
+const recordKey = (n: number) => 'rro.best.v4.' + routeCode + '.' + count.value + '.' + n
 function best() {
-  const value = Number(localStorage.getItem('rro.best.seasons-v3.' + count.value))
+  const value = Number(localStorage.getItem(recordKey(kit())))
   text('best', value ? '最佳 ' + formatTime(value) : '')
   if (ready) text('solo-desc', count.value === '1' ? '自由练习' : Number(count.value) - 1 + ' 名 AI 对手')
 }
@@ -178,6 +197,11 @@ function display(frame: Frame) {
     el('hud').hidden = false
     el('home').hidden = el('shade').hidden = true
     hide()
+    const equipped = !!tool(frame.riders[seat].kit)
+    el('touch-utility').hidden = !equipped
+    text('touch-item', equipped ? '专属' : '道具')
+    text('use-label', equipped ? '专属' : '道具')
+    el('use-utility').hidden = !equipped
     text('game-mode', names[race])
     text('of', '/ ' + frame.riders.length)
     text('hint', '')
@@ -197,20 +221,55 @@ function display(frame: Frame) {
   if (history.length > 6) history.shift()
   current = frame
   const p = frame.riders[seat]
-  if (race === 'solo' && (p.finish || frame.done || p.mode === 'busted'))
+  if (p.mode === 'busted' || (race === 'solo' && (p.finish || frame.done)))
     end(p.finish, p.rank, p.mode === 'busted', true)
 }
-function playSolo() {
+async function playSolo() {
   if (!ready) return
   reset()
   race = 'solo'
   state = 'lobby'
   synth.unlock()
+  const id = runId,
+    grid = Number(count.value)
+  ticket = ''
+  activeKit = 0
+  let seed = crypto.getRandomValues(new Uint32Array(1))[0]
+  if (signedIn() && navigator.onLine) {
+    panel('单机开跑', '<p>正在同步车手和车辆…</p>', reset)
+    try {
+      const start = await request<{ ticket: string; kit: number; seed: number }>('solo/start', {
+        route: Number(routeCode),
+        grid,
+      })
+      if (id !== runId) return
+      ticket = start.ticket
+      activeKit = start.kit
+      seed = start.seed
+    } catch (e) {
+      if (id !== runId) return
+      panel(
+        '无法同步账号',
+        '<p id="offline-reason"></p><button id="practice" class="hot">使用基础车手离线练习</button>',
+        reset,
+      )
+      text('offline-reason', (e as Error).message)
+      click('practice', () => launch(grid, seed))
+      return
+    }
+  }
+  launch(grid, seed)
+}
+function launch(grid: number, seed: number) {
+  hide()
   worker.postMessage({
     init: true,
     runId,
-    count: Number(count.value),
-    seed: crypto.getRandomValues(new Uint32Array(1))[0],
+    count: grid,
+    seed,
+    kit: activeKit,
+    route: Number(routeCode),
+    scored: !!ticket,
   })
   worker.postMessage({ paused: false })
 }
@@ -226,7 +285,21 @@ worker.onmessage = ({ data }) => {
     if (view) el('boot').hidden = true
     return
   }
-  if (data.runId === runId && race === 'solo' && (state === 'play' || state === 'lobby')) display(data.frame)
+  if (data.runId === runId && race === 'solo' && (state === 'play' || state === 'lobby')) {
+    display(data.frame)
+    if (ticket && data.inputs && data.frame.riders[0].finish) {
+      const line = el('rewards')
+      line.textContent = '正在核验比赛…'
+      void request<{ reward: number; credits: number }>('solo/finish', { ticket, inputs: data.inputs })
+        .then((result) => {
+          line.textContent = '完赛 +' + result.reward + ' 积分 · 余额 ' + result.credits
+          void syncGarage()
+        })
+        .catch((e) => {
+          line.textContent = '未获得积分 · ' + e.message
+        })
+    }
+  }
 }
 worker.onerror = () => text('loading', '模拟线程启动失败，请刷新')
 function end(time: number, rank: number, busted: boolean, saved: boolean) {
@@ -236,20 +309,47 @@ function end(time: number, rank: number, busted: boolean, saved: boolean) {
   clearInput()
   worker.postMessage({ paused: true })
   if (race === 'solo' && time) {
-    const k = 'rro.best.seasons-v3.' + count.value
+    const k = recordKey(activeKit)
     localStorage.setItem(k, String(Math.min(Number(localStorage.getItem(k)) || Infinity, time)))
     best()
   }
-  const title = busted ? '被巡警截停' : time ? '第 ' + rank + ' 名完赛' : '未能完赛'
+  if (busted && current) {
+    stoppedAt = performance.now()
+    const distance = Math.max(0, Math.min(current.length, current.riders[seat].rs))
+    const solo = race === 'solo'
+    const segment = sectionAt(distance)
+    panel(
+      '被捕',
+      `<section id="stop-result">
+       <div class="stop-tag"><i></i>${STAGES[segment]} <b>/</b> ${names[race]}</div>
+       <div class="stop-title" aria-hidden="true">被捕</div>
+       <div class="stop-sub">BUSTED</div>
+       <div class="stop-stats">
+         <div><small>已行驶</small><strong>${distance < 1000 ? Math.round(distance) : (distance / 1000).toFixed(2)} <em>${distance < 1000 ? 'M' : 'KM'}</em></strong></div>
+         <div><small>比赛用时</small><strong>${formatTime(current.tick / 30)}</strong></div>
+       </div>
+       <div class="stop-actions">
+       ${solo ? '<button id="again"><svg viewBox="0 0 24 24"><path d="M4 11a8 8 0 1 1 1.4 6M4 4v7h7"/></svg>再跑一局</button>' : ''}
+       <button id="exit">返回主菜单<svg viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></button>
+       </div>
+    </section>`,
+      reset,
+    )
+    click('exit', reset)
+    if (solo) click('again', playSolo)
+    return
+  }
+  const title = time ? '第 ' + rank + ' 名完赛' : '未能完赛'
   panel(
     title,
     `<p>${courseTitle}　/　${names[race]}</p>
     <strong class="code">${time ? formatTime(time) : 'DNF'}</strong>
-    <p>${race === 'solo' ? '单机成绩仅保存在本机' : saved ? '战绩已保存' : '战绩写入失败'}</p>
+    <p id="rewards">${race === 'solo' ? '单机成绩保存在本机' : saved ? (time ? '完赛 +' + (rank <= 3 ? 300 : 200) + ' 积分' : '战绩已保存') : '战绩写入失败'}</p>
     ${race === 'solo' ? '<button id="again" class="hot">再跑一局</button>' : ''}
     <button id="exit" class="dark">返回主菜单</button>`,
     reset,
   )
+  if (race !== 'solo' && saved) void syncGarage()
   click('exit', reset)
   if (race === 'solo') click('again', playSolo)
 }
@@ -265,7 +365,7 @@ function lobby(info: Lobby) {
   if (!document.getElementById('room-count')) {
     panel(
       names[race],
-      `<p>${courseTitle} · ${courseKm} · 8 段连跑</p><div id="room-code" class="code"></div>
+      `<p>${courseTitle} · ${courseKm} · ${STAGES.length} 段</p><div id="room-code" class="code"></div>
     <p id="room-count"></p><p id="room-status"></p><button id="start-room" class="hot" hidden>开始比赛</button>
     <button id="cancel" class="dark">离开房间</button>`,
       reset,
@@ -306,13 +406,14 @@ function connect() {
   const url = new URL('/api/race', location.href)
   url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
   url.searchParams.set('mode', race)
+  url.searchParams.set('route', routeCode)
   if (room) url.searchParams.set('room', room)
   const ws = (socket = new WebSocket(url))
   ws.binaryType = 'arraybuffer'
   pending = []
   seq = 0
   ws.onmessage = ({ data }) => {
-    if (ws !== socket) return
+    if (ws !== socket || stoppedAt !== null) return
     if (data instanceof ArrayBuffer) {
       let frame: Frame
       try {
@@ -342,6 +443,9 @@ function connect() {
         return
       }
       if (message.type === 'seat') {
+        useRoute(String(message.route))
+        document.documentElement.style.setProperty('--segment', 100 / STAGES.length + '%')
+        sim.configure(message.route, message.kit)
         seat = message.index
         room = message.code
       }
@@ -405,8 +509,9 @@ function help(returnTo: () => void = hide) {
     <div class="line">就近拳击 / 脚踹 / 道具 <span><kbd>J</kbd> <kbd>K</kbd> <kbd>L</kbd></span></div>
     <div class="line">回看 / 菜单 <span><kbd>Space</kbd> <kbd>Esc</kbd></span></div>
     <div class="line">静音 / 恢复声音 <span><kbd>M</kbd></span></div>
+    <p>首页可选择 1–8 段路线。村镇与街区会有行人横穿，请提前减速。登录后可用完赛积分解锁车手和车辆。</p>
     <p>全程 ${courseKm}，途经 ${STAGES.join('、')}。双黄线左侧的迎面车流会逐段增多。</p>
-    <p>起步保护 3 秒。J / K 默认朝近处对手出手，按住 A / D 可指定方向。Q / E、Z / C 可直行交锋。上一招结束前可提前 0.3 秒输入下一招。沿路拾取一种道具，按 L 使用。金色狼牙棒、蓝色护盾、橙色加速、绿色平衡恢复、紫色范围脉冲。护盾可挡一次普通冲击，加速需配合油门。</p>
+    <p>起步保护 3 秒。J / K 默认朝近处对手出手，按住 A / D 可指定方向。Q / E、Z / C 可直行交锋。上一招结束前可提前 0.3 秒输入下一招。专属装备按 L 反复使用，摔车保留。蓝色护盾、橙色加速、绿色平衡恢复和紫色脉冲按 U 使用。基础车手按 L 使用拾取的道具，还能拾取金色狼牙棒。护盾持续 6 秒，可连续格挡交锋、撞车与路障。加速需配合油门。倒刺带、星爆弹和冰霜场在车后保留 8 秒，分别减速、冲击和打滑。命中对手会提高通缉等级，被巡警近距离控制 3 秒会遭拘留。</p>
     <p>春雨积水、秋天湿叶和冬天冰面会打滑。提前减速，经过时收油回正，避免急刹。警车并行时会挤向你的车道，及时换线。停在警车旁超过 6 秒会被截停。</p>
     <p>摔倒后用 WASD 跑回车旁，Shift 加速跑。按住 E 扶正，再按 W 推车起步。触屏用油门、刹车控制前进和后退。</p>
     <button id="got" class="hot">知道了</button>`,
@@ -440,6 +545,7 @@ function menu() {
     <div class="mixer"><button id="mix" class="dark"></button><button id="music" class="dark"></button></div>
     ${race === 'solo' ? '<button id="audition" class="dark">试听引擎和打斗</button>' : ''}
     <label class="line">渲染画质<select id="race-quality">${quality.innerHTML}</select></label>
+    <small>帧率跟随屏幕刷新率，最高 ${MAX_FPS} FPS</small>
     ${performanceNote()}
     ${race === 'solo' ? '<button id="again" class="dark">重新开跑</button>' : ''}
     <button id="exit" class="dark">返回主菜单</button>`,
@@ -463,6 +569,9 @@ click('riot', () => signIn(() => join('riot')))
 click('pause', menu)
 click('help', () => help())
 count.onchange = best
+setupGarage()
+click('ranking', leaderboard)
+window.addEventListener('kitchange', best)
 setupAccount()
 window.addEventListener('keydown', (e) => {
   if (e.code === 'Escape' && !e.repeat) {
@@ -475,6 +584,7 @@ window.addEventListener('keydown', (e) => {
     e.preventDefault()
     lookBack = true
   }
+  if (e.code === 'KeyU' && !tool(current?.riders[seat]?.kit ?? 0)) return
   if (keys[e.code]) {
     e.preventDefault()
     if (e.repeat) return
@@ -514,7 +624,7 @@ let inputUntil = 0,
   feedbackUntil = 0
 function showCourse(f: Frame) {
   const p = f.riders[seat],
-    i = stageAt(p.s)
+    i = sectionAt(p.s)
   if (i !== stage) {
     stageUntil = stage < 0 ? 0 : f.tick + 93
     stage = i
@@ -522,7 +632,10 @@ function showCourse(f: Frame) {
   }
   const toNext = Math.max(0, Math.ceil((i + 1) * STAGE_LENGTH - p.s))
   const next = toNext < 600 && i < STAGES.length - 1
-  text('sector', next ? toNext + ' m 后进入 ' + STAGES[i + 1] : '0' + (i + 1) + ' / 08　' + STAGES[i])
+  text(
+    'sector',
+    next ? toNext + ' m 后进入 ' + STAGES[i + 1] : '0' + (i + 1) + ' / 0' + STAGES.length + '　' + STAGES[i],
+  )
   el('sector-banner').hidden = f.tick >= stageUntil
   el('sector').hidden = f.tick < stageUntil
   updateGauges(f, seat)
@@ -539,18 +652,27 @@ function showCourse(f: Frame) {
       ? patch.kind
       : 0
   const slipping = Math.abs(p.skid) > 0.31 || p.risk > 0.18
+  const trap = f.hazards.find((h) => h.s >= p.s && h.s - p.s < 100 && Math.abs(h.x - p.x) < 2.1)
+  const crossing = f.walkers.some((w) => w.s >= p.s - 2 && w.s - p.s < 115)
   const roadNote =
     p.air > 0.2
       ? '腾空'
       : slipping
         ? '打滑 · 收油回正'
-        : currentRoad
-          ? hazards[currentRoad]
-          : ahead
-            ? '前方' + hazards[ahead]
-            : ['湿滑', '干燥', '落叶', '积雪'][season]
-  text('surface', climates[season] + ' · ' + roadNote)
-  el('surface').classList.toggle('hazard', !!(slipping || ahead || currentRoad))
+        : crossing
+          ? '行人横穿 · 减速'
+          : currentRoad
+            ? hazards[currentRoad]
+            : ahead
+              ? '前方' + hazards[ahead]
+              : ['湿滑', '干燥', '落叶', '积雪'][season]
+  text(
+    'surface',
+    (tunnelDepth(p.s) > 0 ? '海底隧道' : climates[season]) +
+      ' · ' +
+      (trap ? '前方' + powers[trap.power].name : roadNote),
+  )
+  el('surface').classList.toggle('hazard', !!(trap || crossing || slipping || ahead || currentRoad))
   if (p.police) {
     const car = f.traffic.find((t) => t.kind === 'police')
     const dist = car ? Math.abs(car.s - p.rs) : 999
@@ -566,14 +688,25 @@ function showCourse(f: Frame) {
         : '追击中' + (car ? '　' + Math.round(dist) + ' m' : ''),
     )
   }
+  if (p.custody > 0) text('police', '拘留进度　' + p.custody + '%')
+  else if (p.wanted > 0)
+    text(
+      'police',
+      '★'.repeat(p.wanted) + '　' + (p.police ? '斗殴追捕　' + el('police').textContent : '斗殴通缉'),
+    )
+  el('police').classList.toggle('wanted', p.wanted > 0)
+  el('hud').classList.toggle('pursuit', p.police && p.wanted > 0)
+  el('police').style.setProperty('--custody', p.custody + '%')
   const buff = [
     p.shield ? '护盾 ' + Math.ceil(p.shield / 30) + 's' : '',
     p.boost ? '加速 ' + Math.ceil(p.boost / 30) + 's' : '',
   ].filter(Boolean)
   text('buffs', buff.join('　'))
+  const gear = tool(p.kit)
   const power = powers[p.power]
-  text('item', p.power ? power.icon + ' ' + power.name + ' · L' : '')
-  if (p.power) el('item').style.color = '#' + power.color.toString(16).padStart(6, '0')
+  text('item', gear ? gear + ' · L' : '')
+  text('pickup', p.power ? power.icon + ' ' + power.name + (gear ? ' · U' : ' · L') : '')
+  if (p.power) el('pickup').style.color = '#' + power.color.toString(16).padStart(6, '0')
   if (f.tick > feedbackTick) {
     let msg = '',
       down = false
@@ -585,6 +718,8 @@ function showCourse(f: Frame) {
       }
       if (down) continue
       if (e.kind === Cue.PoliceHit) msg = '警车碰撞'
+      else if (e.kind === Cue.Bump && f.walkers.some((w) => w.down > 96 && Math.abs(w.s - p.s) < 14))
+        msg = '碰到行人 · 减速'
       else if (e.kind === Cue.Escape) msg = '摆脱追击'
       else if (e.kind === Cue.SlideOut) msg = '失去抓地力'
       else if (e.kind === Cue.Restore) msg = '平衡恢复'
@@ -592,6 +727,10 @@ function showCourse(f: Frame) {
       else if (e.kind === Cue.Boost) msg = '加速启动'
       else if (e.kind === Cue.Shield) msg = '护盾开启'
       else if (e.kind === Cue.Block) msg = '护盾格挡'
+      else if (e.kind >= Cue.Spikes && e.kind <= Cue.Frost)
+        msg = '已布设 ' + powers[e.kind - Cue.Spikes + 6].name
+      else if (e.kind >= Cue.SpikesHit && e.kind <= Cue.FrostHit)
+        msg = powers[e.kind - Cue.SpikesHit + 6].name + (e.actor === seat ? ' · 命中' : ' · 受到影响')
       else if (e.kind === Cue.Pickup && p.power) msg = '拾取 ' + power.name
       else if ([Cue.PunchHit, Cue.KickHit, Cue.ItemHit, Cue.PulseHit].includes(e.kind))
         msg = e.actor === seat ? '命中' : '受到冲击'
@@ -616,7 +755,7 @@ function renderHud(f: Frame) {
   text('distance', (Math.max(0, f.length - Math.max(0, p.s)) / 1000).toFixed(2) + ' KM')
   el('bar').style.width = Math.min(100, Math.max(0, (p.s / f.length) * 100)) + '%'
   el('balance-fill').style.width = p.stability + '%'
-  el('police').hidden = !p.police
+  el('police').hidden = !p.police && !p.wanted
   el('bike-marker').hidden = !['run', 'fall'].includes(p.mode)
   const dist = Math.hypot(p.s - p.rs, p.x - p.rx)
   const hint =
@@ -674,6 +813,10 @@ function interpolate(a: Frame, b: Frame, t: number) {
         rv: lerp(q.rv, p.rv),
       }
     }),
+    walkers: b.walkers.map((w) => {
+      const prev = a.walkers.find((old) => old.id === w.id)
+      return prev ? { ...w, x: lerp(prev.x, w.x) } : w
+    }),
     traffic: b.traffic.map((v, i) => {
       const q = a.traffic[i]?.id === v.id ? a.traffic[i] : a.traffic.find((o) => o.id === v.id)
       return q && Math.abs(q.s - v.s) < 15 ? { ...v, s: lerp(q.s, v.s), x: lerp(q.x, v.x) } : v
@@ -684,14 +827,20 @@ let view: ReturnType<typeof createScene>
 let last = performance.now()
 let gameTime = 0
 let lastRaceFrame = 0
+const pacing = new FramePacer()
+document.addEventListener('visibilitychange', () => {
+  pacing.reset()
+  lastRaceFrame = 0
+  last = performance.now()
+})
 function loop(now: number) {
   requestAnimationFrame(loop)
-  if (state !== 'play' || document.hidden) lastRaceFrame = 0
+  if (document.hidden || !pacing.present(now)) return
+  if (state !== 'play') lastRaceFrame = 0
   else {
     if (lastRaceFrame) intervals[presented++ % intervals.length] = now - lastRaceFrame
     lastRaceFrame = now
   }
-  if (document.hidden || (!current && now - last < 32)) return
   const dt = Math.max(0.001, Math.min(0.1, (now - last) / 1000))
   last = now
   if (!paused && state !== 'end') gameTime += dt
@@ -726,7 +875,16 @@ function loop(now: number) {
       visual = { ...f, riders }
     }
   }
-  view.draw(visual, seat, gameTime, dt, mask, lookBack)
+  view.draw(
+    visual,
+    seat,
+    gameTime,
+    dt,
+    mask,
+    lookBack,
+    pacing.budget,
+    stoppedAt === null ? null : Math.max(0, (now - stoppedAt) / 1000),
+  )
   synth.update(state)
   if (f && state === 'play') {
     renderHud(f)

@@ -190,7 +190,7 @@ impl World {
                 }
                 let relative = (s - t.s + t.v * DT, x - t.previous_x);
                 if let Some(at) = entry(relative, (r.s - t.s, r.x - t.x), t.bounds()) {
-                    if s + at * (r.s - s) > LENGTH {
+                    if s + at * (r.s - s) > self.length {
                         continue;
                     }
                     let impact = &mut impacts[i];
@@ -212,11 +212,7 @@ impl World {
             if impact.loss == 0. || !impact.hard && r.state.stagger != 0 {
                 continue;
             }
-            if r.shield > 0 && !impact.hard {
-                r.shield = 0;
-                r.state.stagger = 8;
-                self.events
-                    .push(Event::new(self.tick, Cue::Block, r.id, r.id));
+            if r.block(self.tick, &mut self.events) {
                 continue;
             }
             if impact.hit && !impact.hard {
@@ -251,6 +247,10 @@ impl World {
             for (idx, item) in self.items.iter().enumerate().skip(start) {
                 if item.s > s.max(r.s) + 1. {
                     break;
+                }
+                // Leave single-use melee pickups for riders without permanent gear.
+                if item.power == 1 && r.has_gear() {
+                    continue;
                 }
                 if let Some(at) = entry(
                     (s - item.s, x - item.x),

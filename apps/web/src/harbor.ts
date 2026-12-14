@@ -1,6 +1,7 @@
 import * as T from 'three'
 import { bay, detailMaterial } from './scenery-detail'
-import { COURSE_LENGTH, STAGE_LENGTH, STAGES, stageAt } from './course'
+import { COURSE_LENGTH, STAGE_LENGTH, LOCATIONS, routeCode, stageAt } from './course'
+import { tunnel, tunnelDepth, seaTime } from './tunnel'
 import { landscape } from './landmarks'
 import { roadPatches, seasonalRoad, seasons } from './seasons'
 
@@ -628,9 +629,16 @@ function section(start: number, mat: T.Material) {
     lit = new Fixtures()
   const end = start + SECTION_LENGTH,
     stage = stageAt(start)
-  const overBay = start >= 1024 && start < 1792
-  group.name = STAGES[stage] + ' / ' + start
+  const local = start % STAGE_LENGTH
+  const overBay = local >= 1024 && local < 1792
+  group.name = LOCATIONS[stage] + ' / ' + start
   group.add(ribbon(start, end, -10.3, 10.3, 0, mat))
+  if (tunnelDepth(start + 128) > 0) {
+    tunnel(group, b, lit, start, end)
+    b.addTo(group)
+    lit.addTo(group, light)
+    return group
+  }
   if (stage === 0 && !overBay) group.add(ribbon(start, end, 10.26, 84, -2.6, concrete))
   for (let s = start; s < end; s += 4) {
     for (const k of [-1, 1]) roadside(b, poles, lit, s, k, stage)
@@ -638,11 +646,11 @@ function section(start: number, mat: T.Material) {
   }
   if (stage === 0) {
     if (overBay) bridge(b, lit, start + 128)
-    else if (start >= 2304 && start < 3072) {
+    else if (local >= 2304 && local < 3072) {
       for (let s = start + 32; s < end; s += 64) silos(b, poles, lit, s)
     } else for (let s = start + 48; s < end; s += 128) crane(b, lit, s)
     if (start % 512 === 0) freighter(group, b, lit, start + 134, -118, -0.24)
-    if (start === 1280) freighter(group, b, lit, 1427, 105, 1.06)
+    if (local === 1280) freighter(group, b, lit, start + 147, 105, 1.06)
     if (overBay || start % 768 === 0) waterfront(b, lit, start + 128, 1)
     if (start % 512 === 0) waterfront(b, lit, start + 128, -1)
   } else {
@@ -777,6 +785,8 @@ export function harbor(scene: T.Scene, renderer: T.WebGLRenderer) {
     dry,
     neon,
   }))
+  const deep = new T.Color(0x07334b),
+    cool = new T.Color(0x64cafc)
   function illuminate(s: number) {
     const gate = Math.round(s / STAGE_LENGTH) * STAGE_LENGTH
     const a = weather[stageAt(gate - 1)],
@@ -790,7 +800,14 @@ export function harbor(scene: T.Scene, renderer: T.WebGLRenderer) {
     sun.intensity = lerp(a.power, b.power, u)
     ambient.color.lerpColors(a.fill, b.fill, u)
     scene.environmentIntensity = lerp(a.reflection, b.reflection, u)
-    mat.userData.weather.set(lerp(a.dry, b.dry, u), lerp(a.neon, b.neon, u))
+    const depth = T.MathUtils.smoothstep(tunnelDepth(s), -1, 19)
+    mat.userData.weather.set(lerp(a.dry, b.dry, u), lerp(a.neon, b.neon, u) * (1 - depth))
+    fog.color.lerp(deep, depth)
+    fog.density = lerp(fog.density, 0.011, depth)
+    sun.color.lerp(cool, depth)
+    sun.intensity = lerp(sun.intensity, 1.8, depth)
+    ambient.color.lerp(cool, depth)
+    scene.environmentIntensity = lerp(scene.environmentIntensity, 0.32, depth)
   }
 
   // The seven-section ring covers the forward and rear cameras as well as
@@ -840,10 +857,25 @@ export function harbor(scene: T.Scene, renderer: T.WebGLRenderer) {
   }
 
   const direction = new T.Vector3()
-  return (s: number, camera: T.Camera) => {
+  let builtFor = routeCode
+  return (s: number, camera: T.Camera, stopped: number | null = null) => {
+    if (builtFor !== routeCode) {
+      for (const [index, part] of parts) release(index, part)
+      builtFor = routeCode
+    }
     const time = performance.now() * 0.001
+    seaTime.value = time
     climate.update(s, time)
     illuminate(s)
+    if (stopped !== null) {
+      const phase = 0.5 + 0.5 * Math.sin(stopped * 8)
+      sun.intensity = 3.25
+      sun.color.setRGB(0.38 + 0.9 * phase, 0.42, 0.5 + 1.3 * (1 - phase))
+      ambient.color.setRGB(0.27 + 0.6 * phase, 0.34, 0.54 + 0.8 * (1 - phase))
+      fog.color.setHex(0x2a3746)
+      fog.density = 0.024
+      scene.environmentIntensity = 0.4
+    }
     drawBay(camera, skyTint)
     const view = camera.getWorldDirection(direction).z > 0 ? -1 : 1
     center = Math.floor(s / SECTION_LENGTH)

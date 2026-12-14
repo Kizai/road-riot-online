@@ -1599,6 +1599,7 @@ dependencies = [
  "rand 0.8.8",
  "redis",
  "reqwest",
+ "riot-sim",
  "serde",
  "serde_json",
  "sha2",

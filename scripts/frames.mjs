@@ -4,7 +4,12 @@ const browser = await chromium.launch({
   channel: 'chrome',
   chromiumSandbox: true,
   headless: true,
-  args: ['--enable-gpu', '--mute-audio'],
+  args: [
+    '--enable-gpu',
+    '--mute-audio',
+    // Headless stress test only. The shipping game always uses browser vsync.
+    ...(process.env.UNLOCK_BROWSER === '1' ? ['--disable-frame-rate-limit', '--disable-gpu-vsync'] : []),
+  ],
 })
 try {
   const p = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 })
@@ -13,6 +18,7 @@ try {
     if (m.type() === 'error') console.error(m.text().slice(0, 500))
   })
   await p.addInitScript(() => {
+    localStorage.setItem('rro.route', '12345678')
     // Keep the AI and road layout stable across repeated runs.
     const post = Worker.prototype.postMessage
     Worker.prototype.postMessage = function (data, ...rest) {
@@ -30,6 +36,7 @@ try {
   const result = await p.evaluate(
     (ms) =>
       new Promise((resolve) => {
+        let lastFrame = -1
         const samples = []
         const keys = new Set()
         const key = (code, active) => {
@@ -53,6 +60,11 @@ try {
           key('A', ride ? x > 4.15 : mode === 'run' && r.rx > r.x + 0.4)
           key('D', ride ? x < 3.85 : mode === 'run' && r.rx < r.x - 0.4)
           // A stable RAF alone can hide short stalls in snapshot playback.
+          if (prev && lastFrame === f.frames) {
+            requestAnimationFrame(drive)
+            return
+          }
+          lastFrame = f.frames
           const motion =
             prev?.mode === 'ride' && ride && r.v > 30 && Math.abs(r.v - prev.v) < 0.6
               ? ((r.s - prev.s) * 2000) / ((r.v + prev.v) * (t - last))

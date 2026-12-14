@@ -11,11 +11,15 @@
     "start": "npm run build && cargo run -p riot-game --release",
     "smoke": "node scripts/smoke.mjs",
     "test:browser": "node scripts/browser.mjs",
-    "test": "cargo test --workspace && npm run build && node crates/sim/tests/parity.mjs && node crates/sim/tests/surface.mjs && node scripts/recovery.mjs",
+    "test": "cargo test --workspace && npm run build && node crates/sim/tests/parity.mjs && node crates/sim/tests/surface.mjs && node scripts/recovery.mjs && node scripts/pacing.mjs",
     "test:rooms": "node scripts/rooms.mjs",
     "format": "prettier --write --single-quote --no-semi --print-width 110 \"apps/web/src/*.ts\" apps/web/src/style.css apps/web/index.html apps/web/vite.config.ts \"scripts/*.mjs\" && cargo fmt --all",
     "test:audio": "node scripts/audio.mjs",
     "test:frames": "node scripts/frames.mjs",
+    "test:intercept": "node scripts/intercept.mjs",
+    "test:pacing": "node scripts/pacing.mjs",
+    "test:garage": "node scripts/garage.mjs",
+    "test:rewards": "node scripts/solo-rewards.mjs",
     "test:tour": "node scripts/tour.mjs"
   },
   "dependencies": {

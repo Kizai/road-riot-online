@@ -232,16 +232,13 @@ impl Pursuit {
     }
 
     fn strike(&mut self, car: &Traffic, r: &mut Rider, tick: u32, events: &mut Vec<Event>) {
-        if r.shield > 0 {
-            r.shield = 0;
-            events.push(Event::new(tick, Cue::Block, r.id, r.id));
-        } else {
+        if !r.block(tick, events) {
             // Leave enough control to pull away. Any subsequent fall must
             // come from the same handling or contact rules as a normal pass.
             r.boost = 0;
             r.action = Action::None;
             r.phase = 0.;
-            r.v *= 0.77;
+            r.v *= if r.wanted > 0 { 0.48 } else { 0.77 };
             r.stability = (r.stability - 26.).max(1.);
             r.state.stagger = 12;
             r.state.recover = 45;
@@ -251,8 +248,7 @@ impl Pursuit {
         self.manoeuvre = Manoeuvre::Regroup(tick);
     }
 
-    // Returns true when the rider has escaped. Arrest requires six continuous
-    // seconds of being stationary within reach, never just a low average speed.
+    // Custody requires continuous close contact. A passing patrol never arrests.
     fn advance(
         &mut self,
         car: &mut Traffic,
@@ -262,8 +258,7 @@ impl Pursuit {
     ) -> bool {
         let gap = r.rs - car.s;
         let side_gap = (r.rx - car.x).abs();
-        // Pulse effects were resolved at the end of the last step. Honour
-        // them before a patrol can make contact at the start of this one.
+
         if r.state.used == 5 && gap * gap + side_gap * side_gap <= 64. {
             return true;
         }
@@ -272,14 +267,21 @@ impl Pursuit {
             Mode::Run | Mode::Push => r.rv.abs() < 0.1 && r.v.abs() < 0.1,
             _ => false,
         };
-        if stopped && gap.abs() <= 5. && side_gap <= 3.2 {
+        let duration = if r.wanted > 0 { 3 * HZ } else { 6 * HZ };
+        let restrained = r.wanted > 0
+            && (matches!(r.mode, Mode::Run | Mode::Lift | Mode::Push)
+                || (r.mode == Mode::Ride && r.v < 9.));
+        if (stopped || restrained) && gap.abs() <= 5. && side_gap <= 3.2 && r.shield == 0 {
             self.stopped += 1;
-            if self.stopped >= 6 * HZ {
+            r.custody = (self.stopped * 100 / duration) as u8;
+            if self.stopped >= duration {
+                events.push(Event::new(tick, Cue::Detained, r.id, r.id));
                 r.set_mode(Mode::Busted);
                 return false;
             }
         } else {
             self.stopped = 0;
+            r.custody = 0;
         }
         if gap > 10. || side_gap > 6. {
             if r.rx > 5. {
@@ -308,7 +310,7 @@ impl Pursuit {
                 (adjacent, 5., catch)
             }
             Manoeuvre::Alongside(since) => {
-                if tick - since >= HZ * 3 / 2 {
+                if tick - since >= if r.wanted > 0 { HZ } else { HZ * 3 / 2 } {
                     self.manoeuvre = Manoeuvre::Intercept {
                         tick,
                         x: r.rx,
@@ -326,7 +328,12 @@ impl Pursuit {
                 (x, 1.8, v)
             }
             Manoeuvre::Regroup(start) => {
-                if gap > 19. || driving && tick - start >= HZ * 3 {
+                if r.wanted > 0 && tick - start >= HZ && gap < 55. {
+                    self.side = -self.side;
+                    self.manoeuvre = Manoeuvre::Closing;
+                } else if gap > 55.
+                    || (r.wanted == 0 && (gap > 19. || driving && tick - start >= HZ * 3))
+                {
                     return true;
                 }
                 let speed = if driving {
@@ -408,11 +415,51 @@ impl World {
             t.x = approach(t.x, target, 2.5 * DT);
         }
         sort_traffic(&mut self.traffic);
-        self.chase();
     }
 
-    fn chase(&mut self) {
+    pub(crate) fn chase(&mut self) {
+        // Prioritise confirmed aggressors, including AI. Dispatch out of sight
+        // or use the car already present on the road.
         let patrol = &mut self.traffic[0];
+        let active = self
+            .pursuit
+            .as_ref()
+            .map(|p| self.riders[p.target].wanted)
+            .unwrap_or(0);
+        let offender = self
+            .riders
+            .iter()
+            .filter(|r| {
+                !r.out()
+                    && r.wanted > active
+                    && (r.id < self.humans
+                        || self.humans == 0
+                        || self.riders[..self.humans]
+                            .iter()
+                            .any(|p| (p.rs - r.rs).abs() < 180.))
+            })
+            .max_by_key(|r| (r.wanted, r.id < self.humans, r.state.last_offence))
+            .map(|r| r.id);
+        if let Some(id) = offender {
+            let s = self.riders[id].rs;
+            if (patrol.s - s).abs() > 350.
+                && self.riders[..self.humans]
+                    .iter()
+                    .all(|p| (p.rs - patrol.s).abs() > 320.)
+            {
+                patrol.s = s - 80.;
+                patrol.v = self.riders[id].v.max(32.);
+                patrol.x = 7.;
+            }
+            if (-5.0..=350.).contains(&(s - patrol.s)) {
+                if let Some(old) = self.pursuit.take() {
+                    self.riders[old.target].police = false;
+                    self.riders[old.target].custody = 0;
+                }
+                self.pursuit = Some(Pursuit::new(&self.riders[id], self.tick));
+                self.events.push(Event::new(self.tick, Cue::Siren, id, id));
+            }
+        }
         if self.pursuit.is_none() {
             let candidates = if self.humans == 0 {
                 &self.riders[..]
@@ -437,7 +484,7 @@ impl World {
                 patrol.x = approach(patrol.x, 8.8, 5. * DT);
                 patrol.v = approach(patrol.v, if ahead { 72. } else { 18. }, 14. * DT);
                 patrol.s += patrol.v * DT;
-                if post < LENGTH && (hidden || patrol.s >= post) {
+                if post < self.length && (hidden || patrol.s >= post) {
                     patrol.s = post;
                     patrol.x = 8.8;
                     patrol.v = 0.;
@@ -468,6 +515,10 @@ impl World {
                     .push(Event::new(self.tick, Cue::Escape, target.id, target.id));
             }
             target.police = false;
+            if escaped {
+                target.wanted = 0;
+                target.custody = 0;
+            }
             patrol.v = patrol.v.max(1.);
             self.pursuit = None;
         }
@@ -663,7 +714,7 @@ mod tests {
         for (power, dodge) in [(0, true), (2, false), (5, false)] {
             let (w, cues) = evade(power, dodge);
             assert!(cues.iter().all(|e| e.kind != Cue::PoliceHit as u8));
-            assert_eq!(w.riders[0].shield, 0);
+            assert_eq!(w.riders[0].shield > 0, power == 2);
             assert_eq!(cues.iter().any(|e| e.kind == Cue::Block as u8), power == 2);
             assert_eq!(cues.iter().any(|e| e.kind == Cue::Pulse as u8), power == 5);
         }

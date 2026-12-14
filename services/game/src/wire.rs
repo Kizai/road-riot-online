@@ -1,6 +1,6 @@
 use riot_sim::{Mode, World};
 
-// v3 LE. One encoding per frame is shared by the room.
+// v4 LE. One encoding per frame is shared by the room.
 // Longitudinal offsets use centimetres (i32), lateral offsets and speed i16.
 // On foot we send the rider separately from the sliding motorcycle.
 fn point(out: &mut Vec<u8>, s: f32, x: f32, v: f32) {
@@ -10,7 +10,7 @@ fn point(out: &mut Vec<u8>, s: f32, x: f32, v: f32) {
 }
 pub fn encode(w: &World, ack: &[u32]) -> Vec<u8> {
     let mut out = Vec::with_capacity(2048);
-    out.extend([3, w.riders.len() as u8, w.done as u8]);
+    out.extend([4, w.riders.len() as u8, w.done as u8]);
     out.extend(w.tick.to_le_bytes());
     out.extend((w.length as u16).to_le_bytes());
     let near = |s: f32| {
@@ -34,7 +34,8 @@ pub fn encode(w: &World, ack: &[u32]) -> Vec<u8> {
             (r.item as u8)
                 | ((r.police as u8) << 1)
                 | ((r.back as u8) << 2)
-                | (((r.side > 0.) as u8) << 3),
+                | (((r.side > 0.) as u8) << 3)
+                | (r.kit << 4),
         ]);
         out.extend(r.finish.to_le_bytes());
         out.extend(seq.to_le_bytes());
@@ -46,6 +47,8 @@ pub fn encode(w: &World, ack: &[u32]) -> Vec<u8> {
             (r.risk * 255.).round() as u8,
             (r.air * 20.).round() as u8,
             (r.vy * 6.).round() as i8 as u8,
+            r.wanted,
+            r.custody,
         ]);
         if r.mode != Mode::Ride {
             point(&mut out, r.rs, r.rx, r.rv);
@@ -56,6 +59,19 @@ pub fn encode(w: &World, ack: &[u32]) -> Vec<u8> {
         out.extend((t.id as u16).to_le_bytes());
         out.push(t.kind as u8);
         point(&mut out, t.s, t.x, t.v);
+        count += 1;
+    }
+    // Extra traffic kinds use signed speed for direction and remaining fall ticks.
+    for w in w.walkers.iter().filter(|w| near(w.s)) {
+        out.extend((w.id as u16).to_le_bytes());
+        out.push(4);
+        point(&mut out, w.s, w.x, w.dir * (w.down + 1) as f32);
+        count += 1;
+    }
+    for h in w.hazards.iter().filter(|h| near(h.s)) {
+        out.extend((h.id as u16).to_le_bytes());
+        out.push(h.power);
+        point(&mut out, h.s, h.x, h.ticks as f32);
         count += 1;
     }
     out[count_offset..count_offset + 2].copy_from_slice(&count.to_le_bytes());
@@ -91,7 +107,7 @@ mod tests {
             let off = w.riders.iter().filter(|r| r.mode != Mode::Ride).count();
             assert_eq!(
                 packet.len(),
-                15 + 30 * 24 + 8 * off + 11 * vehicles + 10 * drops + 4 * w.events.len()
+                15 + 32 * 24 + 8 * off + 11 * vehicles + 10 * drops + 4 * w.events.len()
             );
         }
     }

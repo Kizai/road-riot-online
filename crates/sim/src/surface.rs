@@ -10,18 +10,19 @@ pub(crate) struct Patch {
     pub half_width: f32,
     pub kind: u8,
 }
-fn season(s: f32) -> usize {
-    ((s / (2. * STAGE_LENGTH)) as usize).min(3)
-}
+#[cfg(test)]
 pub(crate) fn patch(i: usize) -> Option<Patch> {
+    patch_on(Route::default(), i)
+}
+pub(crate) fn patch_on(route: Route, i: usize) -> Option<Patch> {
     if i == 0 || i > (LENGTH as usize) / 96 {
         return None;
     }
     let s = (i * 96 + 48) as f32;
-    if s > LENGTH - 60. {
+    if s > route.length() - 60. {
         return None;
     }
-    let weather = season(s);
+    let weather = route.stage(s) / 2;
     let key = (i * 73 + i * i * 19 + 31) % 997;
     if key % 10 >= [7, 1, 5, 8][weather] {
         return None;
@@ -40,13 +41,17 @@ pub(crate) struct Road {
     hazard: f32,
     bias: f32,
 }
+#[cfg(test)]
 pub(crate) fn road(s: f32, x: f32) -> Road {
+    road_on(Route::default(), s, x)
+}
+pub(crate) fn road_on(route: Route, s: f32, x: f32) -> Road {
     let mut road = Road {
-        grip: [0.91, 1., 0.95, 0.78][season(s)],
+        grip: [0.91, 1., 0.95, 0.78][route.stage(s) / 2],
         hazard: 0.,
         bias: 0.,
     };
-    if let Some(p) = patch((s / 96.) as usize) {
+    if let Some(p) = patch_on(route, (s / 96.) as usize) {
         let dx = (x - p.x) / p.half_width;
         let ds = (s - p.s) / p.half_length;
         let depth = (1. - ds * ds - dx * dx).clamp(0., 1.);
@@ -86,10 +91,10 @@ fn height(d: f32) -> f32 {
 pub(crate) fn flight(r: &mut Rider, old: f32, h: f32) {
     let index = (old / 768.) as u32;
     let centre = (index * 768 + 384) as f32;
-    let stage = (centre / STAGE_LENGTH) as usize;
+    let stage = r.route.stage(centre);
     if centre < 1024.
         || stage == 6
-        || centre > LENGTH - 150.
+        || centre > r.route.length() - 150.
         || (stage != 5 && index.is_multiple_of(2))
     {
         return;

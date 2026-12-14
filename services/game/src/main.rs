@@ -37,13 +37,20 @@ type Rooms = Arc<Mutex<Directory>>;
 #[derive(Clone)]
 struct App {
     db: Platform,
-    origin: String,
+
     rooms: Rooms,
+}
+fn full_route() -> u32 {
+    12345678
 }
 #[derive(Deserialize)]
 struct Join {
     mode: String,
     room: Option<String>,
+    #[serde(default = "full_route")]
+    route: u32,
+    #[serde(skip)]
+    kit: u8,
 }
 
 #[derive(Default)]
@@ -66,9 +73,10 @@ impl Controls {
         if seq <= self.seq {
             return;
         }
-        let mask = u16::from_le_bytes([data[4], data[5]]) & 2047;
-        if mask & !self.mask & 112 != 0 {
-            self.edges = (self.edges & 112) | (mask & (512 | 1024)) | (mask & !self.mask & 112);
+        let mask = u16::from_le_bytes([data[4], data[5]]) & riot_sim::INPUT_MASK;
+        let fresh = mask & !self.mask & riot_sim::ACTION_MASK;
+        if fresh != 0 {
+            self.edges = (self.edges & riot_sim::ACTION_MASK) | (mask & (512 | 1024)) | fresh;
         }
         self.mask = mask;
         self.seq = seq;
@@ -102,6 +110,8 @@ impl Connection {
 }
 
 struct Seat {
+    route: u32,
+    kit: u8,
     user: String,
     index: AtomicUsize,
     connection: Mutex<Connection>,
@@ -110,6 +120,8 @@ impl Seat {
     fn new(user: String, index: usize) -> Self {
         Self {
             user,
+            route: full_route(),
+            kit: 0,
             index: AtomicUsize::new(index),
             connection: Mutex::new(Connection {
                 generation: 1,
@@ -139,6 +151,7 @@ impl Seat {
 }
 
 struct Room {
+    route: u32,
     id: Uuid,
     mode: String,
     seats: Vec<Arc<Seat>>,
@@ -233,48 +246,52 @@ impl Member {
             dir.occupied.remove(&user);
         }
         let mut created = None;
-        let code = if !wanted.is_empty() {
-            if !dir
-                .rooms
-                .get(&wanted)
-                .is_some_and(|r| r.can_join(&req.mode))
-            {
-                return Err("房间不存在、已满或比赛已开始");
-            }
-            wanted
-        } else if let Some((code, _)) = dir
-            .rooms
-            .iter()
-            .find(|(_, r)| req.mode != "private" && r.can_join(&req.mode))
-        {
-            code.clone()
-        } else {
-            if dir.rooms.len() >= 128 {
-                return Err("当前区域已满，请稍后重试");
-            }
-            let mut code = String::new();
-            while code.is_empty() || dir.rooms.contains_key(&code) {
-                code = Uuid::new_v4().simple().to_string()[..8].to_ascii_uppercase()
-            }
-            let (publish, _) = watch::channel(Message::Text("{}".into()));
-            let id = Uuid::new_v4();
-            created = Some(id);
-            dir.rooms.insert(
-                code.clone(),
-                Room {
-                    id,
-                    mode: req.mode,
-                    seats: vec![],
-                    running: false,
-                    start: None,
-                    publish,
-                },
-            );
-            code
-        };
+        let code =
+            if !wanted.is_empty() {
+                if !dir
+                    .rooms
+                    .get(&wanted)
+                    .is_some_and(|r| r.can_join(&req.mode))
+                {
+                    return Err("房间不存在、已满或比赛已开始");
+                }
+                wanted
+            } else if let Some((code, _)) = dir.rooms.iter().find(|(_, r)| {
+                req.mode != "private" && r.route == req.route && r.can_join(&req.mode)
+            }) {
+                code.clone()
+            } else {
+                if dir.rooms.len() >= 128 {
+                    return Err("当前区域已满，请稍后重试");
+                }
+                let mut code = String::new();
+                while code.is_empty() || dir.rooms.contains_key(&code) {
+                    code = Uuid::new_v4().simple().to_string()[..8].to_ascii_uppercase()
+                }
+                let (publish, _) = watch::channel(Message::Text("{}".into()));
+                let id = Uuid::new_v4();
+                created = Some(id);
+                dir.rooms.insert(
+                    code.clone(),
+                    Room {
+                        id,
+                        route: req.route,
+                        mode: req.mode,
+                        seats: vec![],
+                        running: false,
+                        start: None,
+                        publish,
+                    },
+                );
+                code
+            };
         dir.occupied.insert(user.clone(), code.clone());
         let room = dir.rooms.get_mut(&code).unwrap();
-        let seat = Arc::new(Seat::new(user, room.seats.len()));
+        let seat = Arc::new(Seat {
+            route: room.route,
+            kit: req.kit,
+            ..Seat::new(user, room.seats.len())
+        });
         room.seats.push(seat.clone());
         let updates = room.publish.subscribe();
         room.waiting(&code);
@@ -362,9 +379,14 @@ struct Race {
 impl Race {
     fn new(seats: Vec<Arc<Seat>>, seed: u32) -> Self {
         let n = seats.len();
+        let mut world = World::new(n, n, seed);
+        world.configure(
+            riot_sim::Route::parse(seats[0].route).expect("validated route"),
+            &seats.iter().map(|s| s.kit).collect::<Vec<_>>(),
+        );
         Self {
             seats,
-            world: World::new(n, n, seed),
+            world,
             masks: vec![0; n],
             ack: vec![0; n],
             retired: vec![false; n],
@@ -425,7 +447,12 @@ async fn run(app: App, code: String, id: Uuid) {
     let match_id = id.to_string();
     let mut saved = false;
     for attempt in 1..=3 {
-        if app.db.save_results(&match_id, &results).await.is_ok() {
+        if app
+            .db
+            .save_results(&match_id, race.seats[0].route, &results)
+            .await
+            .is_ok()
+        {
             saved = true;
             break;
         }
@@ -476,7 +503,7 @@ async fn play(mut socket: WebSocket, app: App, user: String, req: Join) {
                 let index=m.seat.index.load(Ordering::Relaxed);
                 if last_seat!=Some(index) {
                     last_seat=Some(index);
-                    let hello=Message::Text(json!({"type":"seat","index":index,"code":m.code}).to_string().into());
+                    let hello=Message::Text(json!({"type":"seat","route":m.seat.route,"kit":m.seat.kit,"index":index,"code":m.code}).to_string().into());
                     if !send(&mut socket,hello).await {break}
                 }
                 if !send(&mut socket,msg).await {break}
@@ -505,10 +532,10 @@ async fn play(mut socket: WebSocket, app: App, user: String, req: Join) {
 async fn upgrade(
     State(app): State<App>,
     headers: HeaderMap,
-    Query(req): Query<Join>,
+    Query(mut req): Query<Join>,
     ws: WebSocketUpgrade,
 ) -> Result<Response, StatusCode> {
-    if headers.get("origin").and_then(|o| o.to_str().ok()) != Some(app.origin.as_str()) {
+    if !app.db.accepts(&headers) {
         return Err(StatusCode::FORBIDDEN);
     }
     if !matches!(req.mode.as_str(), "quick" | "private" | "riot") {
@@ -519,6 +546,12 @@ async fn upgrade(
         .user_id(&headers)
         .await
         .ok_or(StatusCode::UNAUTHORIZED)?;
+    riot_sim::Route::parse(req.route).ok_or(StatusCode::BAD_REQUEST)?;
+    req.kit = app
+        .db
+        .kit(&user)
+        .await
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     Ok(ws
         .max_message_size(64)
         .max_frame_size(128)
@@ -529,10 +562,10 @@ async fn upgrade(
 async fn main() -> anyhow::Result<()> {
     dotenvy::dotenv().ok();
     let db = Platform::connect().await?;
-    let origin = std::env::var("APP_ORIGIN")?;
+
     let state = App {
         db: db.clone(),
-        origin,
+
         rooms: Default::default(),
     };
     let app = Router::new()
@@ -560,6 +593,8 @@ mod tests {
         Join {
             mode: "private".into(),
             room: code.map(str::to_owned),
+            route: full_route(),
+            kit: 0,
         }
     }
     fn join(rooms: &Rooms, user: &str, code: Option<&str>) -> Member {

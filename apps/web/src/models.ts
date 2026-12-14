@@ -1367,7 +1367,7 @@ function tailoredPanel(b: Batch, profile: Ring[], cloth: Surface, sleeve = false
   b.sheet(points, index, cloth, tones)
 }
 
-function riderModel(b: Batch, police: boolean) {
+function riderModel(b: Batch, police: boolean, role: number) {
   const d = b.detail
   const cloth = police ? ([0x1c2b44, 0.59, 0.02] as Surface) : jacket
   const hiVis: Surface = police ? [0xf2f599, 0.4, 0.04] : ivory
@@ -1626,8 +1626,39 @@ function riderModel(b: Batch, police: boolean) {
       for (let j = 0; j < 6; j++) b.box([0, -0.098, 0.057 - 0.046 * j], [0.117, 0.008, 0.014], trim)
     }
   }
-  // Stylised amber star bonus. Its mesh shares the character's draw call.
   b.bone = 15
+  // Arcade gear is skinned to the existing bonus joint.
+  if (role === 1) {
+    b.rod([0, -0.09, 0], [0, 0.68, 0], 0.032, [0xf2b468, 0.54, 0.12], 0.075)
+    b.rod([0, 0.38, 0], [0, 0.46, 0], 0.068, [0xe43324, 0.41, 0.1], 0.071)
+    b.oval([0, 0.675, 0], [0.075, 0.04, 0.075], ivory)
+    return
+  }
+  if (role === 2) {
+    b.rod([0, -0.1, 0], [0, 0.61, 0], 0.054, trim)
+    for (const h of [0.15, 0.34, 0.47, 0.6])
+      b.rod([0, h, 0], [0, h + 0.045, 0], 0.062, [0x23deff, 0.22, 0.2, 2])
+    return
+  }
+  if (role === 3) {
+    b.box([0, 0.22, 0], [0.082, 0.62, 0.043], alloy)
+    b.add(
+      new THREE.TorusGeometry(0.11, 0.044, 5, 12, Math.PI * 1.46).rotateZ(2.42).translate(0, 0.56, 0),
+      alloy,
+    )
+    return
+  }
+  if (role === 4) {
+    for (let i = 0; i < 10; i++)
+      b.add(
+        new THREE.TorusGeometry(0.05, 0.016, 5, 10)
+          .scale(0.81, 1.38, 1)
+          .rotateY(i % 2 ? 1.27 : 0)
+          .translate(Math.sin(i * 0.55) * 0.055, i * 0.085, 0),
+        [0xb8a1ff, 0.28, 0.65, 0.32],
+      )
+    return
+  }
   const highlight: Surface = [0xffad29, 0.2, 0.1, 1.6]
   const amber: Surface = [0xa8430c, 0.34, 0.7, 0.3]
   b.rod([0, -0.08, 0], [0, 0.44, 0], 0.029, amber, 0.041, 8)
@@ -1646,11 +1677,14 @@ function riderModel(b: Batch, police: boolean) {
   }
 }
 
-export function createRider(color: number, detail: boolean, police = false, slot = 0): THREE.Group {
-  const rider = model('rider-' + detail + '-' + police, color, detail, 16, (b) => riderModel(b, police))
+export function createRider(color: number, detail: boolean, police = false, slot = 0, role = 0): THREE.Group {
+  const rider = model('rider-' + detail + '-' + police + '-' + role, color, detail, 16, (b) =>
+    riderModel(b, police, role),
+  )
   if (detail && !police) riderFinish((rider.children[0] as THREE.Mesh).material as THREE.MeshStandardMaterial)
   if (!detail && !police)
     gridFinish((rider.children[0] as THREE.Mesh).material as THREE.MeshStandardMaterial, slot)
+  rider.userData.gear = role > 0
   poseRider(rider, 'ride', '', 0, 0, 0, 0)
   return rider
 }
@@ -1933,6 +1967,18 @@ export function poseOnFoot(
   }
 }
 
+// Keep permanent gear on the torso when both hands are needed for recovery.
+export function carryGear(rider: THREE.Group) {
+  if (!rider.userData.gear) return
+  const bones: THREE.Bone[] = rider.userData.joints
+  const torso = bones[1],
+    gear = bones[15]
+  gear.position.set(-0.18, 0.035, 0.21).applyQuaternion(torso.quaternion).add(torso.position)
+  gear.quaternion.copy(torso.quaternion)
+  gear.rotateZ(-0.63)
+  gear.scale.setScalar(1)
+}
+
 export function poseRider(
   rider: THREE.Group,
   mode: string,
@@ -1947,7 +1993,11 @@ export function poseRider(
   const bones: THREE.Bone[] = rider.userData.joints
   const p = THREE.MathUtils.clamp(phase, 0, 1)
   bones[0].quaternion.identity()
-  if (mode === 'fall') return poseFall(bones, p, lean, speed)
+  if (mode === 'fall') {
+    poseFall(bones, p, lean, speed)
+    carryGear(rider)
+    return
+  }
   const riding = mode === 'ride' || mode === 'finish'
   // The simulation uses road +X for the right side. Keep the rider's local
   // side even when the camera looks back. Raise the limb first, extend at
@@ -1984,6 +2034,9 @@ export function poseRider(
   bones[2].position.set(0, 0.701, -0.019).applyQuaternion(bones[1].quaternion).add(root)
   bones[2].rotation.set(0.11 + tilt * 0.3, -turn * 0.69 - 0.21 * hang, riding ? turn * 0.08 + 0.27 * hang : 0)
   bones[15].scale.setScalar(0.00001)
+  // Keep the last active hand between swings, leaving the other free to punch.
+  const carrySide = item ? side : action === 'punch' ? -side : (rider.userData.carrySide ?? 1)
+  rider.userData.carrySide = carrySide
   for (let i = 0; i < 2; i++) {
     const s = sides[i],
       base = 3 + i * 6
@@ -2005,10 +2058,14 @@ export function poseRider(
     } else c.set(s * 0.235, 1.663, -0.048)
     chain(bones, base, 0.292, 0.269, s * (0.59 + 0.41 * hand), -0.66 + 0.55 * hand, 1)
     bones[base + 2].rotation.set(riding ? -0.17 + 0.14 * hand : -0.51, -s * hand * 1.39, s * hand * 0.16)
-    if (hand && item) {
+    const permanent = rider.userData.gear && s === carrySide
+    if (permanent || (hand && item)) {
+      const reach = item ? swing : 0
+      const rest = permanent ? 0.59 : 0.16
+      const angle = THREE.MathUtils.lerp(rest, 1.14 + 0.82 * sweep - 0.36 * s * lean, reach)
       bones[15].position.copy(c)
-      bones[15].rotation.z = -s * (0.16 + swing * (0.98 + 0.82 * sweep) - 0.36 * s * lean)
-      bones[15].scale.setScalar(Math.min(1, hand * 1.6))
+      bones[15].rotation.set(permanent ? 0.31 * (1 - reach) : 0, 0, -s * angle)
+      bones[15].scale.setScalar(permanent ? 1 : Math.min(1, hand * 1.6))
     }
 
     a.set(root.x + s * 0.116, root.y, root.z)
@@ -2273,4 +2330,72 @@ export function animatePatrol(car: THREE.Group, time: number, chasing: boolean):
   const redOn = (time * (chasing ? 2.4 : 0.86)) % 1 < 0.5
   const intensity = chasing ? 5.2 : 1.5
   car.userData.lights.set(0.95, redOn ? intensity : 0.02, redOn ? 0.02 : intensity)
+}
+
+export function pedestrian(color: number) {
+  return model('pedestrian', color, false, 16, (b) => {
+    const jeans: Surface = [0x293755, 0.8, 0],
+      skin: Surface = [0xc58a65, 0.74, 0]
+    b.oval([0, 0, 0], [0.17, 0.115, 0.129], jeans)
+    b.bone = 1
+    b.shell(torsoProfile, jacket, true, 1, 12)
+    b.rod([0, 0.49, 0], [0, 0.64, 0], 0.083, skin)
+    b.box([0, 0.304, 0.141], [0.29, 0.392, 0.156], leather, 0.05)
+    b.box([0, 0.27, 0.22], [0.19, 0.025, 0.012], ivory)
+    b.bone = 2
+    b.oval([0, 0, 0], [0.103, 0.14, 0.112], skin)
+    b.oval([0, 0.072, 0.026], [0.116, 0.103, 0.122], leather)
+    b.oval([0, 0.106, -0.053], [0.125, 0.049, 0.145], jacket)
+    b.oval([0, -0.025, -0.109], [0.024, 0.025, 0.025], skin)
+    for (const side of sides) {
+      b.bone++
+      b.rod([0, 0, 0], [0, -0.292, 0], 0.078, jacket, 0.063)
+      b.bone++
+      b.rod([0, 0, 0], [0, -0.269, 0], 0.068, jacket, 0.043)
+      b.bone++
+      b.oval([0, 0, 0], [0.05, 0.055, 0.08], skin)
+      b.bone++
+      b.rod([0, 0, 0], [0, -0.419, 0], 0.095, jeans, 0.071)
+      b.bone++
+      b.rod([0, 0, 0], [0, -0.43, 0], 0.074, jeans, 0.057)
+      b.bone++
+      b.oval([0, -0.037, -0.04], [0.073, 0.067, 0.134], ivory)
+      b.box([side * 0.07, -0.036, -0.047], [0.009, 0.031, 0.096], trim)
+    }
+  })
+}
+
+// Ground the boots first. Solve each elbow from the shoulder to the moving helmet.
+export function poseStopped(rider: THREE.Group, time: number) {
+  poseOnFoot(rider, 0, 0, 0, 0, 1)
+  const bones: THREE.Bone[] = rider.userData.joints
+  const lift = THREE.MathUtils.smoothstep(time, 0, 0.68)
+  const slump = THREE.MathUtils.smoothstep(time, 0.42, 1.5)
+  root.y -= 0.027
+  bones[0].position.copy(root)
+  bones[1].position.copy(root)
+  bones[1].rotation.x -= slump * 0.12
+  bones[2].position.set(0, 0.701, -0.019).applyQuaternion(bones[1].quaternion).add(bones[1].position)
+  bones[2].rotation.x -= slump * 0.34
+  for (let i = 0; i < 2; i++) {
+    const sign = sides[i],
+      base = 3 + 6 * i
+    const boot = bones[base + 5]
+    boot.position.set(sign * 0.19, 0.102, sign * 0.12)
+    boot.rotation.y = -sign * 0.19
+    a.set(root.x + sign * 0.116, root.y, root.z)
+    c.copy(boot.position)
+    chain(bones, base + 3, 0.419, 0.43, sign * 0.38, 0, -1)
+    a.set(sign * 0.2, 0.466, 0)
+      .applyQuaternion(bones[1].quaternion)
+      .add(bones[1].position)
+    c.set(sign * 0.125, 0.091, 0.112)
+      .applyQuaternion(bones[2].quaternion)
+      .add(bones[2].position)
+    c.x += sign * (1 - lift) * 0.26
+    c.y -= (1 - lift) * 0.54
+    c.z -= Math.sin(lift * Math.PI) * 0.18
+    chain(bones, base, 0.292, 0.269, sign, -0.38, 0.17)
+    bones[base + 2].rotation.set(-1.25 * lift, sign * 0.18, sign * 1.12 * lift)
+  }
 }

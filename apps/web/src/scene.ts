@@ -1,24 +1,32 @@
 import * as T from 'three'
+import { createEffects } from './effects'
 import { Recovery } from './recovery'
 import {
   createPatrol,
+  pedestrian,
+  poseOnFoot,
+  onFootStride,
   animatePatrol,
   fallGround,
   createBike,
   createCar,
   createRider,
   poseRider,
+  poseStopped,
+  carryGear,
   animateBike,
 } from './models'
 import { harbor, pitch, pos, yaw } from './harbor'
 import { powers } from './course'
+import { kit as currentKit } from './garage'
 import { Cue, type Frame, type Rider } from './state'
 
 const paint = [0xe32715, 0x00aeb9, 0xf3b726, 0x364fce, 0xf06014, 0xcbcab5, 0xa3245d, 0x192b34]
-function riderPair(slot: number, hero = false, police = false) {
-  const color = police ? 0xdbdbd3 : paint[hero ? 0 : 1 + (slot % (paint.length - 1))]
-  const bike = createBike(color, hero, police)
-  const rider = createRider(police ? 0x17213a : color, hero, police, slot)
+function riderPair(slot: number, hero = false, kit = 0) {
+  const role = Math.floor(kit / 3)
+  const color = [paint[hero ? 0 : 1 + (slot % (paint.length - 1))], 0x0cc8cb, 0xffbb28][kit % 3]
+  const bike = createBike(color, hero)
+  const rider = createRider([color, 0xff7827, 0x20c5ff, 0xbdd34e, 0xac63dc][role], hero, false, slot, role)
   return { bike, rider, recovery: new Recovery() }
 }
 function decal() {
@@ -80,16 +88,16 @@ export function createScene(canvas: HTMLCanvasElement, quality: string) {
   }
   flecks.setAttribute('position', new T.Float32BufferAttribute(rays, 3))
   const glint = new T.LineBasicMaterial({ color: 0xffefc4, toneMapped: false })
-  function person(id: string, slot: number, hero: boolean, police = false) {
-    if (!pairs.has(id)) pairs.set(id, riderPair(slot, hero, police))
+  function person(id: string, slot: number, hero: boolean, kit: number) {
+    if (!pairs.has(id)) pairs.set(id, riderPair(slot, hero, kit))
     const pair = pairs.get(id)!
     show(id + 'bike', () => pair.bike)
     show(id + 'rider', () => pair.rider)
     return pair
   }
   function place(slot: number, r: Rider, time: number, hero: boolean, brake: boolean, distance = 0) {
-    const id = hero ? 'hero' : 'r' + slot
-    const { bike, rider, recovery } = person(id, slot, hero)
+    const id = (hero ? 'hero' : 'r' + slot) + '-' + r.kit
+    const { bike, rider, recovery } = person(id, slot, hero, r.kit)
     const ride = r.mode === 'ride' || r.mode === 'finish'
     bike.children[0].castShadow = rider.children[0].castShadow = distance < 27
     const drop = recovery.update(r, rider, time)
@@ -159,6 +167,7 @@ export function createScene(canvas: HTMLCanvasElement, quality: string) {
         rider.translateY(-0.9)
       } else if (recovering) {
         recovery.pose(r, rider, bike)
+        carryGear(rider)
       } else {
         rider.position.copy(pos(r.rs, r.rx))
         rider.rotation.set(grade, axis, 0, 'YXZ')
@@ -196,6 +205,13 @@ export function createScene(canvas: HTMLCanvasElement, quality: string) {
       shadow(key, s, x, kind === 'truck' ? 3.35 : 2.8, kind === 'truck' ? 8.8 : 6)
     }
   }
+  const stripeMat = new T.MeshBasicMaterial({
+    color: 0xe1e0d6,
+    transparent: true,
+    opacity: 0.72,
+    depthWrite: false,
+  })
+  const stripes = new T.PlaneGeometry(0.5, 2.6).rotateX(-Math.PI / 2)
   const badges = new Map<number, T.Group>()
   const ring = new T.TorusGeometry(0.48, 0.035, 6, 24)
   const plate = new T.CircleGeometry(0.456, 24)
@@ -258,6 +274,7 @@ export function createScene(canvas: HTMLCanvasElement, quality: string) {
   let scale = 1,
     width = 0,
     h = 0,
+    sampleTime = 0,
     dropped = 0,
     samples = 0,
     good = 0,
@@ -273,7 +290,7 @@ export function createScene(canvas: HTMLCanvasElement, quality: string) {
   }
   function setQuality(next: string) {
     quality = next
-    dropped = samples = good = 0
+    sampleTime = dropped = samples = good = 0
     scale = 1
     renderer.shadowMap.enabled = next !== 'fast'
     resize()
@@ -287,8 +304,81 @@ export function createScene(canvas: HTMLCanvasElement, quality: string) {
     pickupZoom = 0,
     footView = 0,
     lastBase = 0
+  const effects = createEffects(show, leaseModel)
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
+  function stopShot(p: Rider, seatForStop: number, elapsed: number) {
+    const portrait = cam.aspect <= 1
+    const t = reducedMotion.matches ? 2 : elapsed
+    const ease = Math.exp(-2.3 * t)
+    const s = p.rs,
+      x = T.MathUtils.clamp(p.rx, -5, 5)
+    const { rider, bike } = person('hero-' + p.kit, seatForStop, true, p.kit)
+    const heading = yaw(s)
+    // Stage the outcome in the same road section, independent of other racers.
+    rider.position.copy(pos(s, x))
+    rider.rotation.set(pitch(s), heading - 0.29, 0, 'YXZ')
+    poseStopped(rider, t)
+    rider.children[0].castShadow = true
+    shadow('stopped-rider', s, x, 1.3, 1.12)
+    bike.position.copy(pos(s - 0.19, x - 1.14))
+    bike.rotation.set(pitch(s), heading + 0.39, 0.135, 'YXZ')
+    bike.children[0].castShadow = true
+    animateBike(bike, t, 0, true)
+    shadow('stopped-bike', s - 0.19, x - 1.14, 1.55, 2.65)
+    const patrol = show('patrol', createPatrol)
+    patrol.position.copy(pos(s + 3.56, x + 0.31))
+    patrol.rotation.set(pitch(s + 3.56), yaw(s + 3.56) + 2.25, 0, 'YXZ')
+    animatePatrol(patrol, t * 0.54, true)
+    shadow('stopped-patrol', s + 3.56, x + 0.31, 5.5, 3.25)
+    for (const k of [-1, 1]) {
+      const light = show('stop-lamp' + k, () => {
+        const c = document.createElement('canvas')
+        c.width = c.height = 128
+        const context = c.getContext('2d')!
+        const glow = context.createRadialGradient(64, 64, 0, 64, 64, 64)
+        for (const [at, alpha] of [
+          [0, 1],
+          [0.09, 0.84],
+          [0.23, 0.39],
+          [0.58, 0.1],
+          [1, 0],
+        ]) {
+          glow.addColorStop(at, 'rgba(255,255,255,' + alpha + ')')
+        }
+        context.fillStyle = glow
+        context.fillRect(0, 0, 128, 128)
+        context.translate(64, 64)
+        context.scale(1, 0.075)
+        context.translate(-64, -64)
+        context.fillRect(0, 0, 128, 128)
+        return new T.Sprite(
+          new T.SpriteMaterial({
+            map: new T.CanvasTexture(c),
+            color: k < 0 ? 0xff1939 : 0x116eff,
+            transparent: true,
+            toneMapped: false,
+            depthWrite: false,
+          }),
+        )
+      })
+      light.position
+        .set(k * 0.49, 1.7, 0.14)
+        .applyQuaternion(patrol.quaternion)
+        .add(patrol.position)
+      light.scale.set(4.1, 1.57, 1)
+      light.material.opacity = 0.63 - 0.33 * k * Math.sin(t * 8)
+    }
+    const drift = reducedMotion.matches ? 0 : 0.115 * Math.sin(t * 0.5)
+    const pull = portrait ? Math.max(3.15, 2.05 / cam.aspect) : Math.max(3.2, 4.65 / cam.aspect)
+    cam.fov = portrait ? 49 : 45
+    cam.setViewOffset(width, h, portrait ? -0.015 * width : -0.19 * width, portrait ? 0.19 * h : 0, width, h)
+    cam.position.copy(pos(s - pull - 0.9 * ease, x + 0.95 + drift + 0.65 * ease, 1.19 + 0.35 * ease))
+    cam.lookAt(pos(s, x - 0.15, 0.91))
+    lastMode = 'stopped'
+  }
   const heroExample: Rider = {
     id: 0,
+    kit: 0,
     s: 8,
     x: 3,
     v: 0,
@@ -296,6 +386,8 @@ export function createScene(canvas: HTMLCanvasElement, quality: string) {
     rank: 1,
     stability: 100,
     police: false,
+    wanted: 0,
+    custody: 0,
     phase: 0,
     mode: 'ride',
     action: '',
@@ -314,7 +406,16 @@ export function createScene(canvas: HTMLCanvasElement, quality: string) {
     vy: 0,
     back: false,
   }
-  function draw(frame: Frame | null, seat: number, time: number, dt: number, mask: number, rear = false) {
+  function draw(
+    frame: Frame | null,
+    seat: number,
+    time: number,
+    dt: number,
+    mask: number,
+    rear = false,
+    budget = 0.023,
+    stopped: number | null = null,
+  ) {
     leases.clear()
     recoil.fill(0)
     for (const obj of pool.values()) obj.visible = false
@@ -332,13 +433,23 @@ export function createScene(canvas: HTMLCanvasElement, quality: string) {
         ),
       )
       cam.lookAt(pos(8, 3, 0.84))
+      heroExample.kit = currentKit()
       place(0, heroExample, time, true, true)
       for (let i = 0; i < 5; i++)
-        place(i + 1, { ...heroExample, s: 21 + i * 8, x: [6, 0.3, 3, 1.6, 5][i] }, time + i, false, false)
+        place(
+          i + 1,
+          { ...heroExample, kit: 0, s: 21 + i * 8, x: [6, 0.3, 3, 1.6, 5][i] },
+          time + i,
+          false,
+          false,
+        )
       car(0, 'truck', 48, -2, -1, time)
       car(2, 'car', 65, 2, 1, time)
       car(5, 'van', 81, 6, 1, time)
       lastMode = 'title'
+    } else if (stopped !== null) {
+      base = frame.riders[seat].rs
+      stopShot(frame.riders[seat], seat, stopped)
     } else {
       const p = frame.riders[seat]
       if (!p) return
@@ -359,7 +470,12 @@ export function createScene(canvas: HTMLCanvasElement, quality: string) {
       const speed = Math.max(0, p.v) / 61
       const view = rear ? 'rear' : onFoot ? 'foot' : 'road'
       const snap =
-        lastMode === 'title' || !lastMode || lastMode === 'rear' || rear || Math.abs(s - lastBase) > 12
+        lastMode === 'title' ||
+        lastMode === 'stopped' ||
+        !lastMode ||
+        lastMode === 'rear' ||
+        rear ||
+        Math.abs(s - lastBase) > 12
       const lag = 1 - Math.exp(-dt * 10)
       focusX = snap ? x : T.MathUtils.lerp(focusX, x, lag)
       const back = rear ? -1 : 1
@@ -370,6 +486,7 @@ export function createScene(canvas: HTMLCanvasElement, quality: string) {
       const high = T.MathUtils.lerp(2.49 + speed * 0.58 + p.air * 0.35, 2.39, footView) - 0.46 * pickupZoom
       cam.clearViewOffset()
       cam.fov = T.MathUtils.lerp((narrow ? 69 : 53) + speed * 7, narrow ? 63 : 53, footView)
+      if (p.boost) cam.fov += 5 * Math.min(1, p.boost / 16, (135 - p.boost) / 9)
       cam.updateProjectionMatrix()
       const c = pos(s - back * offset, T.MathUtils.clamp(focusX, -9.3, 9.3), high)
       const a = pos(
@@ -450,6 +567,28 @@ export function createScene(canvas: HTMLCanvasElement, quality: string) {
         ring.rotation.set(pitch(rider.s), yaw(rider.s), 0, 'YXZ')
         ring.scale.setScalar(0.5 + 7.5 * Math.sqrt(age))
       }
+      for (const w of frame.walkers) {
+        if (Math.abs(w.s - s) > 175) continue
+        const key = leaseModel('walker')
+        const human = show(key, () => pedestrian([0xff9621, 0x36bdbe, 0xeeeecc][w.id % 3]))
+        const t = w.down ? Math.min(1, (105 - w.down) / 13, w.down / 19) : 0
+        const fall = T.MathUtils.smoothstep(t, 0, 1)
+        poseOnFoot(human, (Math.abs(w.x + 9.6) * 2 * Math.PI) / onFootStride(1.5), 1.5, 0, 1 - fall, 1)
+        human.position.copy(pos(w.s, w.x))
+        human.rotation.set(pitch(w.s), yaw(w.s), 0, 'YXZ')
+        human.rotateY((-w.dir * Math.PI) / 2)
+        human.translateY(0.16 * fall)
+        human.rotateZ(w.dir * fall * 1.54)
+        shadow(key, w.s, w.x, 1.08, 1.43)
+        const crossing = show(key + 'lines', () => {
+          const mesh = new T.InstancedMesh(stripes, stripeMat, 19)
+          const matrix = new T.Matrix4()
+          for (let j = -9; j <= 9; j++) mesh.setMatrixAt(j + 9, matrix.makeTranslation(j, 0, 0))
+          return mesh
+        })
+        crossing.position.copy(pos(w.s, 0, 0.023))
+        crossing.rotation.set(pitch(w.s), yaw(w.s), 0, 'YXZ')
+      }
       const chasing = frame.riders.some((r) => r.police)
       for (const v of frame.traffic) {
         const delta = (v.s - s) * back
@@ -466,6 +605,7 @@ export function createScene(canvas: HTMLCanvasElement, quality: string) {
           pickup.children[1].rotation.y = Math.sin(time * 3) * 0.45
           shadow(leaseModel('drop'), it.s, it.x, 1.55, 1.55)
         }
+      effects(frame, seat, cam, time)
       if (onFoot) {
         aim.copy(pos(p.s, p.x, 1.3)).project(cam)
         const marker = document.getElementById('bike-marker')!
@@ -474,23 +614,26 @@ export function createScene(canvas: HTMLCanvasElement, quality: string) {
         marker.textContent = (aim.z > 1 ? '↓ ' : '▼ ') + Math.hypot(p.s - p.rs, p.x - p.rx).toFixed(1) + ' m'
       }
     }
-    scenery(base, cam)
+    scenery(base, cam, stopped === null ? null : reducedMotion.matches ? 2 : stopped)
     renderer.shadowMap.autoUpdate = false
     frames++
     // An old world-space shadow trails a fast bike by a metre even at 60 fps.
     renderer.shadowMap.needsUpdate = renderer.shadowMap.enabled && (!!frame || frames % 2 === 1)
     renderer.render(scene, cam)
     if (frame && quality !== 'high' && dt > 0) {
-      if (dt > 0.023) dropped++
-      if (++samples >= 36) {
-        good = dropped <= 1 ? good + 1 : 0
+      sampleTime += dt
+      samples++
+      if (dt > budget) dropped++
+      if (sampleTime >= 0.6) {
+        const missed = dropped / samples
+        good = missed <= 0.03 ? good + 1 : 0
         const next =
-          dropped >= 5
-            ? Math.max(0.62, scale - (dropped >= 13 ? 0.18 : 0.1))
+          missed >= 0.13
+            ? Math.max(0.62, scale - (missed >= 0.35 ? 0.18 : 0.1))
             : good >= 10
               ? Math.min(1, scale + 0.05)
               : scale
-        samples = dropped = 0
+        sampleTime = samples = dropped = 0
         if (next !== scale) {
           scale = next
           good = 0
@@ -503,6 +646,7 @@ export function createScene(canvas: HTMLCanvasElement, quality: string) {
     draw,
     setQuality,
     stats: () => ({
+      frames,
       calls: renderer.info.render.calls,
       triangles: renderer.info.render.triangles,
       width: canvas.width,

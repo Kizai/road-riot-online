@@ -59,7 +59,7 @@ const base = (room, seat) => (1 + room * 32 + seat) * 100000
 let sequence = 0
 function observe(p, bytes) {
   const now = performance.now()
-  assert.equal(bytes[0], 3)
+  assert.equal(bytes[0], 4)
   assert.equal(bytes[1], players)
   const tick = bytes.readUInt32LE(3)
   assert(tick > p.tick && tick % 2 === 0, '二进制快照 tick 倒退或重复')
@@ -68,7 +68,7 @@ function observe(p, bytes) {
     const ack = bytes.readUInt32LE(offset + 19) - base(p.room, i)
     assert(ack > 0 && ack <= sequence && ack >= p.acks[i], '房间、席位或输入序号不匹配')
     p.acks[i] = ack
-    offset += 30 + (bytes[offset + 9] ? 8 : 0)
+    offset += 32 + (bytes[offset + 9] ? 8 : 0)
   }
   assert.equal(
     bytes.length,

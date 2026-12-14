@@ -164,6 +164,12 @@ impl World {
                 }
                 4 => r.stability <= 70.,
                 5 => in_range,
+                6..=8 => self.riders.iter().any(|o| {
+                    o.id != r.id
+                        && o.mode == Mode::Ride
+                        && (4.0..32.0).contains(&(r.s - o.s))
+                        && (r.x - o.x).abs() < 2.3
+                }),
                 _ => false,
             };
         let action = if use_power {

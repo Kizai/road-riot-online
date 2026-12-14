@@ -1,5 +1,6 @@
 import * as T from 'three'
 import { STAGE_LENGTH } from './course'
+import { tunnelDepth } from './tunnel'
 import { patchAt, seasonAt } from './surface'
 
 // Road rows occur every two metres, so every 96*i + 48 centre lies on a
@@ -22,6 +23,10 @@ export function roadPatches(g: T.BufferGeometry, from: number, to: number, left:
       patch[i++] = area?.kind ?? 0
     }
   }
+  const tube = new Float32Array(patch.length / 3)
+  for (let j = 0; j < tube.length; j++)
+    tube[j] = T.MathUtils.smoothstep(tunnelDepth(from + 2 * Math.floor(j / 2)), 0, 7)
+  g.setAttribute('tube', new T.BufferAttribute(tube, 1))
   g.setAttribute('patchCoord', new T.BufferAttribute(patch, 3))
 }
 
@@ -96,11 +101,14 @@ export function seasonalRoad(mat: T.MeshStandardMaterial, climate: Climate) {
     sh.uniforms.seasonTime = climate.clock
     sh.uniforms.deposits = { value: tile }
     sh.vertexShader =
-      'attribute vec3 patchCoord; varying vec3 vPatch;\n' +
-      sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n vPatch=patchCoord;')
+      'attribute vec3 patchCoord; attribute float tube; varying float vTube; varying vec3 vPatch;\n' +
+      sh.vertexShader.replace(
+        '#include <begin_vertex>',
+        '#include <begin_vertex>\n vPatch=patchCoord;vTube=tube;',
+      )
     sh.fragmentShader =
       `
-      varying vec3 vPatch;
+      varying vec3 vPatch; varying float vTube;
       uniform vec2 roadWeather;
       uniform vec4 climate;
       uniform sampler2D deposits;
@@ -181,6 +189,12 @@ export function seasonalRoad(mat: T.MeshStandardMaterial, climate: Climate) {
       }
       totalEmissiveRadiance+=vec3(.55,.155,.008)*wetLeaves*(.025+.59*field.g+.12*powder);
       totalEmissiveRadiance+=vec3(.095,.136,.21)*snow;
+      if(vTube>0.){
+        float line=abs(abs(metre.x)-4.25+.37*(powder-.5));
+        float pool=exp(-line*line*.38)*(.5+.44*cos(.392699*metre.y));
+        float edge=smoothstep(7.4,10.,abs(metre.x));
+        totalEmissiveRadiance+=vTube*(vec3(.005,.38,.55)*(pool*.53+edge*.7)*(.22+.85*powder)+vec3(.26,.047,.004)*edge);
+      }
       if (roadWeather.y > .001) {
         float split=sin(road.y*7.854 + (road.x < .5 ? 0. : 1.44))*.5+.5;
         float wet=smoothstep(.7,.99,1.17-roughnessFactor);
@@ -266,14 +280,14 @@ export function seasons(scene: T.Scene, renderer: T.WebGLRenderer) {
   scene.add(weather)
   function update(s: number, time: number) {
     clock.value = time
-    const size = 2 * STAGE_LENGTH
+    const size = STAGE_LENGTH
     const gate = Math.round(s / size) * size
     const a = seasonAt(gate - 1),
       b = seasonAt(gate + 1)
     const u = T.MathUtils.smoothstep(s, gate - 180, gate + 180)
     weights.set(0, 0, 0, 0).setComponent(a, 1 - u)
     weights.setComponent(b, weights.getComponent(b) + u)
-    weather.visible = weights.y < 0.999
+    weather.visible = weights.y < 0.999 && tunnelDepth(s) < 0
     field.instanceCount = weights.z > weights.w ? Math.floor(0.21 * count) : count
   }
   return { weights, clock, update }

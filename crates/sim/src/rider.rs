@@ -40,6 +40,9 @@ impl Action {
 #[derive(Serialize)]
 pub struct Rider {
     pub id: usize,
+    pub kit: u8,
+    #[serde(skip)]
+    pub(crate) route: Route,
     pub s: f32,
     pub x: f32,
     pub v: f32,
@@ -62,6 +65,8 @@ pub struct Rider {
     pub risk: f32,
     pub rank: usize,
     pub police: bool,
+    pub wanted: u8,
+    pub custody: u8,
     pub finish: f32,
     pub back: bool,
     #[serde(skip)]
@@ -71,6 +76,8 @@ pub struct Rider {
 #[derive(Default)]
 pub(crate) struct State {
     pub progress: f32,
+    pub last_offence: u32,
+    pub block_until: u32,
     pub item_id: usize,
     pub immune: u32,
     pub stagger: u32,
@@ -113,6 +120,8 @@ impl Rider {
         let x = [2., 4.25, -0.25, 6.5][id % 4];
         Self {
             id,
+            kit: 0,
+            route: Route::default(),
             s,
             x,
             v: 0.,
@@ -135,6 +144,8 @@ impl Rider {
             risk: 0.,
             rank: id + 1,
             police: false,
+            wanted: 0,
+            custody: 0,
             finish: 0.,
             back: false,
             state: State {
@@ -142,6 +153,11 @@ impl Rider {
                 ..State::default()
             },
         }
+    }
+
+    // The character owns this equipment. Only road pickups occupy the drop slot.
+    pub(crate) fn has_gear(&self) -> bool {
+        self.kit >= 3
     }
 
     pub(crate) fn out(&self) -> bool {
@@ -172,6 +188,17 @@ impl Rider {
         self.rv = self.v;
     }
 
+    pub(crate) fn block(&mut self, tick: u32, events: &mut Vec<Event>) -> bool {
+        if self.shield == 0 {
+            return false;
+        }
+        if tick >= self.state.block_until {
+            self.state.block_until = tick + 6;
+            events.push(Event::new(tick, Cue::Block, self.id, self.id));
+        }
+        true
+    }
+
     pub(crate) fn crash(&mut self, direction: f32) {
         self.set_mode(Mode::Fall);
         self.shield = 0;
@@ -188,6 +215,10 @@ impl Rider {
     }
 
     pub(crate) fn advance(&mut self, mask: u32, side: f32, tick: u32) {
+        if self.wanted > 0 && !self.police && tick.saturating_sub(self.state.last_offence) > 30 * HZ
+        {
+            self.wanted = 0;
+        }
         self.state.ticks += 1;
         self.state.attacker = self.id;
         self.state.used = 0;
@@ -211,7 +242,7 @@ impl Rider {
                     self.stability = (self.stability + 11. * DT).min(100.);
                 }
                 self.attack(mask, side, tick);
-                if self.drive(mask) && self.state.immune == 0 {
+                if self.drive(mask) && self.state.immune == 0 && self.shield == 0 {
                     self.state.wipeout = self.risk >= 1.;
                     self.crash(if self.state.wipeout {
                         self.skid.signum()
@@ -241,7 +272,7 @@ impl Rider {
                 };
                 let stride = speed / (dx * dx + ds * ds).max(1.).sqrt();
                 self.rx = (self.rx + dx * stride * DT).clamp(-EDGE, EDGE);
-                self.rs = (self.rs + ds * stride * DT).clamp(-80., LENGTH + 80.);
+                self.rs = (self.rs + ds * stride * DT).clamp(-80., self.route.length() + 80.);
                 self.rv = (dx * dx + ds * ds).sqrt() * stride;
                 let range2 = (self.s - self.rs).powi(2) + (self.x - self.rx).powi(2);
                 if mask & E != 0 && self.v == 0. && range2 <= 1.5 * 1.5 {
@@ -261,7 +292,7 @@ impl Rider {
                     if self.state.ticks >= 24 {
                         self.set_mode(Mode::Push);
                         self.state.pushed = 0.;
-                        self.back = self.s >= LENGTH - 2.5;
+                        self.back = self.s >= self.route.length() - 2.5;
                     }
                 }
             }
@@ -279,7 +310,7 @@ impl Rider {
                 self.rx = approach(self.rx, self.x - self.x.signum() * 0.62, 0.1);
                 self.rs = self.s - 0.4;
                 self.rv = self.v;
-                if self.s < LENGTH - 2.5 {
+                if self.s < self.route.length() - 2.5 {
                     self.back = false;
                 }
                 self.state.pushed = (self.state.pushed + self.v * DT).max(0.);
@@ -311,7 +342,7 @@ impl Rider {
                 self.phase = 0.;
             }
         }
-        let pressed = mask & (J | K | L);
+        let pressed = mask & u32::from(ACTION_MASK);
         let fresh = pressed & !self.state.pressed;
         self.state.pressed = pressed;
         // Remember one tap and its direction, including a very short key press
@@ -334,7 +365,8 @@ impl Rider {
         } else {
             side
         };
-        let use_item = command & L != 0 && self.item;
+        let use_gear = self.has_gear() && command & L != 0;
+        let use_item = self.item && command & (if self.has_gear() { U } else { L }) != 0;
         // A utility pickup should not be lost to a punch recovery animation.
         // Only the offensive pulse observes the remount immunity window.
         if use_item && self.power >= 2 {
@@ -346,7 +378,13 @@ impl Rider {
             self.state.used = std::mem::take(&mut self.power);
             self.state.cooldown = 6;
             match self.state.used {
-                2 => self.shield = 180,
+                2 => {
+                    self.shield = 180;
+                    self.state.shove = 0.;
+                    self.state.stagger = 0;
+                    self.skid = 0.;
+                    self.risk = 0.;
+                }
                 3 => self.boost = 135,
                 4 => {
                     self.stability = 100.;
@@ -360,7 +398,9 @@ impl Rider {
         if self.state.immune > 0 || self.state.stagger > 0 || self.action != Action::None {
             return;
         }
-        self.action = if use_item {
+        self.action = if use_gear {
+            Action::Item
+        } else if use_item {
             self.item = false;
             self.state.used = std::mem::take(&mut self.power);
             Action::Item
@@ -391,8 +431,9 @@ impl Rider {
                 surface::flight(self, old, h);
                 continue;
             }
-            let road = surface::road(self.s, self.x);
-            let top = if self.boost > 0 { 65.5 } else { 61.1 };
+            let road = surface::road_on(self.route, self.s, self.x);
+            let top =
+                [61.1, 64.4, 67.8][self.kit as usize % 3] + if self.boost > 0 { 4.4 } else { 0. };
             let accel = if mask & S != 0 {
                 -15. * road.grip
             } else if self.v > top {

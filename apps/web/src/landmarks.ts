@@ -94,10 +94,10 @@ function shoreHeight(s: number, x: number, k: number) {
   const gate = Math.round(s / STAGE_LENGTH) * STAGE_LENGTH
   // The elevated viaduct and container quay end in vertical sea walls.
   // Their foundations must not slope into the open water of the bridge.
-  if (gate === 6 * STAGE_LENGTH) return level(s, x, k, 5)
-  if (gate === 7 * STAGE_LENGTH) return level(s, x, k, 7)
+  if (stageAt(gate + 1) === 6) return level(s, x, k, stageAt(gate - 1))
+  if (stageAt(gate - 1) === 6) return level(s, x, k, stageAt(gate + 1))
   const blend =
-    gate === STAGE_LENGTH * 5 ? smoothstep(s, gate - 168, gate) : smoothstep(s, gate - 112, gate + 112)
+    stageAt(gate + 1) === 5 ? smoothstep(s, gate - 168, gate) : smoothstep(s, gate - 112, gate + 112)
   if (blend === 0 || blend === 1) return level(s, x, k, stageAt(s))
   return lerp(level(s, x, k, stageAt(gate - 1)), level(s, x, k, stageAt(gate + 1)), blend)
 }
@@ -179,8 +179,8 @@ function terrain(ctx: Layout) {
       }
     }
   }
-  if (start === STAGE_LENGTH || start === 7 * STAGE_LENGTH) cap(start, true)
-  if (end === 6 * STAGE_LENGTH) cap(end, false)
+  if ([0, 6].includes(stageAt(start - 1))) cap(start, true)
+  if ([0, 6].includes(stageAt(end + 1))) cap(end, false)
   if (ctx.stage === 2) {
     redRocks(ctx, vertices, colors, uv, triangles)
     while (sandstone.length < vertices.length / 3) sandstone.push(1)
@@ -430,7 +430,7 @@ function fishingTown(ctx: Layout) {
       top = pos(s, 12.15, 7.8)
     poles.beam(foot, top, 0.245, 0x584738)
     b.beam(pos(s, 11.34, 7.35), pos(s, 12.96, 7.35), 0.132, 0x5c493a)
-    if (s + 64 < 2 * STAGE_LENGTH)
+    if (stageAt(s + 64) === 1)
       for (const x of [11.5, 12.8]) {
         const mid = pos(s + 32, x, 6.17)
         b.beam(pos(s, x, 7.36), mid, 0.039, 0x333230)
@@ -1116,7 +1116,7 @@ function snowbanks({ start, end, group, pos }: Layout) {
     idx: number[] = []
   for (const k of side)
     for (let s = start; s <= end; s += 4) {
-      const strength = smoothstep(s, 6 * STAGE_LENGTH, 6 * STAGE_LENGTH + 39)
+      const strength = stageAt(start - 1) < 6 ? smoothstep(s, start, start + 39) : 1
       const drift = 0.49 + 0.26 * Math.cos(0.19 * s + k) + 0.22 * Math.sin(0.47 * s - 0.4 * k)
       const outer = 9.37 - 0.43 * drift
       for (let i = 0; i < 3; i++) {
