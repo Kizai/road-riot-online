@@ -9,15 +9,16 @@ function dial(max: number, step: number, unit: string) {
     const a = angle(i),
       major = i % step === 0
     const point = (r: number) => `${64 + Math.sin(a) * r},${64 - Math.cos(a) * r}`
-    strokes += `<path d="M${point(50)} L${point(major ? 41 : 46)}" stroke="${i >= max * 0.85 ? '#ea3d18' : '#152632'}" stroke-width="${major ? 2 : 1}"/>`
+    strokes += `<path d="M${point(50)} L${point(major ? 41 : 46)}" stroke="${i >= max * 0.85 ? '#ea3d18' : '#52d8ff'}" stroke-width="${major ? 2 : 1}"/>`
     if (major) strokes += `<text x="${64 + Math.sin(a) * 34}" y="${67 - Math.cos(a) * 34}">${i}</text>`
   }
   return `<svg viewBox="0 0 128 128" class="dial">
-    <circle cx="64" cy="64" r="58" fill="#121619" stroke="#687071" stroke-width="2"/>
-    <circle cx="64" cy="64" r="52" fill="#f1efe2" stroke="#a3a29b" stroke-width="2"/>
-    <g text-anchor="middle" fill="#1a2327" font-family="Arial,sans-serif" font-size="8" font-weight="800">${strokes}
+    <circle cx="64" cy="64" r="58" fill="#0b1d2b" stroke="#296382" stroke-width="2"/>
+    <circle cx="64" cy="64" r="54" fill="#07111d" stroke="#39d4f8" stroke-width="2"/>
+    <circle cx="64" cy="64" r="28" fill="none" stroke="#245369" stroke-dasharray="1 4"/>
+    <g text-anchor="middle" fill="#e5faff" font-family="Arial,sans-serif" font-size="8" font-weight="800">${strokes}
     <text x="64" y="92" font-size="8">${unit}</text></g>
-    <g class="needle"><path d="M62 72 L63 16 H65 L67 72Z" fill="#ee3413"/><circle cx="64" cy="64" r="5" fill="#231f1e"/></g>
+    <g class="needle"><path d="M62 72 L63 16 H65 L67 72Z" fill="#ff6633"/><circle cx="64" cy="64" r="5" fill="#a2faff"/></g>
   </svg>`
 }
 const cluster = el('cluster')

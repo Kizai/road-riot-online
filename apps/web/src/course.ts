@@ -41,4 +41,5 @@ export const powers = [
   { name: '倒刺带', color: 0xff5259, icon: '▲' },
   { name: '星爆弹', color: 0xff942a, icon: '✹' },
   { name: '冰霜场', color: 0x72dfff, icon: '❄' },
+  { name: '追击弹', color: 0xff438b, icon: '➤' },
 ]

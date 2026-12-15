@@ -1,5 +1,5 @@
 import * as T from 'three'
-import { createEffects } from './effects'
+import { createEffects, effectTemplates } from './effects'
 import { Recovery } from './recovery'
 import {
   createPatrol,
@@ -9,6 +9,7 @@ import {
   animatePatrol,
   fallGround,
   createBike,
+  distantGrid,
   createCar,
   createRider,
   poseRider,
@@ -16,16 +17,21 @@ import {
   carryGear,
   animateBike,
 } from './models'
+import { lowLight, roadLamps } from './lamps'
 import { harbor, pitch, pos, yaw } from './harbor'
 import { powers } from './course'
 import { kit as currentKit } from './garage'
-import { Cue, type Frame, type Rider } from './state'
+import { createShowroom } from './showroom'
+import { aheadOf, Cue, type Frame, type Rider } from './state'
 
 const paint = [0xe32715, 0x00aeb9, 0xf3b726, 0x364fce, 0xf06014, 0xcbcab5, 0xa3245d, 0x192b34]
+function bikeColor(slot: number, hero: boolean, kit: number) {
+  return [paint[hero ? 0 : 1 + (slot % (paint.length - 1))], 0x0cc8cb, 0xffbb28][kit % 3]
+}
 function riderPair(slot: number, hero = false, kit = 0) {
   const role = Math.floor(kit / 3)
-  const color = [paint[hero ? 0 : 1 + (slot % (paint.length - 1))], 0x0cc8cb, 0xffbb28][kit % 3]
-  const bike = createBike(color, hero)
+  const color = bikeColor(slot, hero, kit)
+  const bike = createBike(color, hero, false, kit % 3)
   const rider = createRider([color, 0xff7827, 0x20c5ff, 0xbdd34e, 0xac63dc][role], hero, false, slot, role)
   return { bike, rider, recovery: new Recovery() }
 }
@@ -56,8 +62,10 @@ export function createScene(canvas: HTMLCanvasElement, quality: string) {
   const scene = new T.Scene(),
     cam = new T.PerspectiveCamera(55, 1, 0.07, 2500)
   const scenery = harbor(scene, renderer)
+  const lamps = roadLamps(scene)
   const shadows = decal()
   const pool = new Map<string, T.Object3D>()
+  const active: T.Object3D[] = []
   function show<A extends T.Object3D>(key: string, make: () => A) {
     if (!pool.has(key)) {
       const object = make()
@@ -65,6 +73,8 @@ export function createScene(canvas: HTMLCanvasElement, quality: string) {
       scene.add(object)
     }
     const obj = pool.get(key) as A
+    active.push(obj)
+    obj.matrixAutoUpdate = true
     obj.visible = true
     return obj
   }
@@ -95,11 +105,31 @@ export function createScene(canvas: HTMLCanvasElement, quality: string) {
     show(id + 'rider', () => pair.rider)
     return pair
   }
+  const distant = [0, 1, 2].map(distantGrid)
+  const pose = new T.Object3D(),
+    tint = new T.Color()
+  scene.add(...distant)
   function place(slot: number, r: Rider, time: number, hero: boolean, brake: boolean, distance = 0) {
+    if (!hero && r.mode === 'ride' && distance > (quality === 'high' ? 68 : quality === 'fast' ? 24 : 36)) {
+      const pack = distant[r.kit % 3]
+      pose.position.copy(pos(r.s, r.x, r.air))
+      pose.rotation.set(
+        r.air > 0.02 ? Math.atan2(r.vy, r.v) : pitch(r.s),
+        yaw(r.s) - r.lean * 0.107 + r.skid * 0.078,
+        -r.lean * 0.52 + r.skid * 0.079,
+        'YXZ',
+      )
+      pose.updateMatrix()
+      pack.setMatrixAt(pack.count, pose.matrix)
+      pack.setColorAt(pack.count++, tint.set(bikeColor(slot, false, r.kit)))
+      if (distance < 70) shadow('far-' + slot, r.s, r.x, 1.3, 2.88)
+      return
+    }
     const id = (hero ? 'hero' : 'r' + slot) + '-' + r.kit
     const { bike, rider, recovery } = person(id, slot, hero, r.kit)
     const ride = r.mode === 'ride' || r.mode === 'finish'
-    bike.children[0].castShadow = rider.children[0].castShadow = distance < 27
+    bike.children[0].castShadow = rider.children[0].castShadow =
+      hero || distance < (quality === 'high' ? 27 : 13)
     const drop = recovery.update(r, rider, time)
     const reach =
       ride && r.action
@@ -121,6 +151,32 @@ export function createScene(canvas: HTMLCanvasElement, quality: string) {
       bike.translateY(Math.cos(roll) * drop * 0.235)
     }
     if (distance < 45) animateBike(bike, time, r.v, brake)
+    const night = lowLight(r.s)
+    bike.userData.lights.w = 0.06 + night * 5
+    if (ride) {
+      const long = r.kit % 3 === 1,
+        split = r.kit % 3 === 2
+      const backY = long ? 0.79 : split ? 0.92 : 0.88,
+        backZ = long ? 1.1 : split ? 1.07 : 0.99
+      const bright = brake ? 1.66 : night * 0.55
+      for (const sign of [-1, 1]) {
+        lamps.glow(bike, sign * (split ? 0.19 : 0.08), backY, backZ, brake ? 0.57 : 0.33, bright, true)
+        lamps.glow(bike, sign * 0.115, 0.81, -0.96, 0.44, night * 0.92)
+      }
+      if (distance < 34 && r.air < 0.65) {
+        lamps.beam(
+          r.s + 0.89,
+          r.x,
+          hero ? 23 : 12,
+          hero ? 4.45 : 2.5,
+          night * (hero ? 0.49 : 0.13),
+          false,
+          r.lean * (hero ? 2.8 : 1),
+        )
+        if (brake || (hero && night > 0.45))
+          lamps.beam(r.s - 0.92, r.x, -(brake ? 3.3 : 2), 0.91, brake ? 0.55 : 0.1, true)
+      }
+    }
     if (distance < 85) shadow(id, r.s, r.x, 1.3 + drop * 0.86, 2.88)
     if (ride && (r.shield || r.boost) && distance < 40) {
       for (const name of ['shield', 'boost'] as const) {
@@ -190,6 +246,23 @@ export function createScene(canvas: HTMLCanvasElement, quality: string) {
     return type + '-' + i
   }
   const colors = [0xc5b493, 0x85929b, 0x802e1e, 0x283542, 0xb1b7b6, 0xce7f25]
+  function carLights(o: T.Group, kind: string, s: number, x: number, direction: number) {
+    const night = lowLight(s)
+    o.userData.lights.w = 0.12 + night * 6
+    if (night < 0.13 || Math.abs(s - lastBase) > 190) return
+    const truck = kind === 'truck',
+      van = kind === 'van'
+    const length = truck ? 3.65 : van ? 2.5 : 2.275
+    for (const sign of [-1, 1]) {
+      const side = sign * (truck ? 0.915 : van ? 0.675 : 0.621)
+      lamps.glow(o, side, truck ? 0.692 : 0.666, -length - 0.1, 0.83, night * 1.36)
+      lamps.glow(o, side, truck ? 0.683 : 0.771, length + 0.05, 0.48, night * 0.76, true)
+    }
+    if (Math.abs(s - lastBase) < 90) {
+      lamps.beam(s + direction * length, x, 15 * direction, 3.82, night * 0.27)
+      lamps.beam(s - direction * length, x, -3.55 * direction, 1.7, night * 0.19, true)
+    }
+  }
   function car(id: number, kind: string, s: number, x: number, v: number, time: number, chasing = false) {
     const key = kind === 'police' ? 'patrol' : leaseModel(kind + (id % colors.length))
     if (kind === 'police') {
@@ -197,11 +270,13 @@ export function createScene(canvas: HTMLCanvasElement, quality: string) {
       patrol.position.copy(pos(s, x))
       patrol.rotation.set(pitch(s), yaw(s), 0, 'YXZ')
       animatePatrol(patrol, time, chasing)
+      carLights(patrol, kind, s, x, 1)
       shadow(key, s, x, 2.9, 6.3)
     } else {
       const o = show(key, () => createCar(kind, colors[id % colors.length]))
       o.position.copy(pos(s, x))
       o.rotation.set(pitch(s) * (v < 0 ? -1 : 1), yaw(s) + (v < 0 ? Math.PI : 0), 0, 'YXZ')
+      carLights(o, kind, s, x, v < 0 ? -1 : 1)
       shadow(key, s, x, kind === 'truck' ? 3.35 : 2.8, kind === 'truck' ? 8.8 : 6)
     }
   }
@@ -212,6 +287,12 @@ export function createScene(canvas: HTMLCanvasElement, quality: string) {
     depthWrite: false,
   })
   const stripes = new T.PlaneGeometry(0.5, 2.6).rotateX(-Math.PI / 2)
+  function crosswalk() {
+    const mesh = new T.InstancedMesh(stripes, stripeMat, 19)
+    const matrix = new T.Matrix4()
+    for (let j = -9; j <= 9; j++) mesh.setMatrixAt(j + 9, matrix.makeTranslation(j, 0, 0))
+    return mesh
+  }
   const badges = new Map<number, T.Group>()
   const ring = new T.TorusGeometry(0.48, 0.035, 6, 24)
   const plate = new T.CircleGeometry(0.456, 24)
@@ -283,8 +364,12 @@ export function createScene(canvas: HTMLCanvasElement, quality: string) {
     width = innerWidth
     h = innerHeight
     const pixels = quality === 'fast' ? 840000 : quality === 'high' ? 2304000 : 1440000
-    renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5, Math.sqrt(pixels / (width * h))) * scale)
-    renderer.setSize(width, h, false)
+    // Resize the backing store only once per resolution change.
+    renderer.setDrawingBufferSize(
+      width,
+      h,
+      Math.min(devicePixelRatio, 1.5, Math.sqrt(pixels / (width * h))) * scale,
+    )
     cam.aspect = width / h
     cam.updateProjectionMatrix()
   }
@@ -305,6 +390,52 @@ export function createScene(canvas: HTMLCanvasElement, quality: string) {
     footView = 0,
     lastBase = 0
   const effects = createEffects(show, leaseModel)
+  // Compile shared programs in the background on the title screen. Keep the
+  // prepared materials in the pool so the first pack fight doesn't compile them.
+  function warm() {
+    const batch = new T.Group()
+    for (const [key, obj] of effectTemplates()) {
+      if (pool.has(key)) continue
+      pool.set(key, obj)
+      batch.add(obj)
+    }
+    // The first police intervention and first contact can share a tick.
+    // Build their geometry and prepare the line/particle programs ahead of it.
+    if (!pool.has('patrol')) {
+      const patrol = createPatrol()
+      pool.set('patrol', patrol)
+      batch.add(patrol)
+    }
+    if (!pool.has('glint-0')) {
+      const sparks = new T.LineSegments(flecks, glint)
+      pool.set('glint-0', sparks)
+      batch.add(sparks)
+    }
+    if (!pool.has('slip')) {
+      const slip = new T.Points(spray, droplets)
+      slip.frustumCulled = false
+      pool.set('slip', slip)
+      batch.add(slip)
+    }
+    if (!pool.has('walker-0lines')) {
+      const crossing = crosswalk()
+      pool.set('walker-0lines', crossing)
+      batch.add(crossing)
+    }
+    if (!pool.has('walker-0')) {
+      const walker = pedestrian(0xff9621)
+      pool.set('walker-0', walker)
+      batch.add(walker)
+    }
+    void renderer.compileAsync(batch, cam, scene)
+    for (const item of [...batch.children]) {
+      item.visible = false
+      scene.add(item)
+    }
+    void renderer.compileAsync(distant[0], cam, scene)
+  }
+  if (window.requestIdleCallback) window.requestIdleCallback(warm, { timeout: 800 })
+  else setTimeout(warm, 20)
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
   function stopShot(p: Rider, seatForStop: number, elapsed: number) {
     const portrait = cam.aspect <= 1
@@ -405,7 +536,9 @@ export function createScene(canvas: HTMLCanvasElement, quality: string) {
     air: 0,
     vy: 0,
     back: false,
+    braking: false,
   }
+  let showroom: ReturnType<typeof createShowroom> | undefined
   function draw(
     frame: Frame | null,
     seat: number,
@@ -416,9 +549,21 @@ export function createScene(canvas: HTMLCanvasElement, quality: string) {
     budget = 0.023,
     stopped: number | null = null,
   ) {
+    if (!frame && !document.getElementById('modal')?.hidden && document.getElementById('showroom')) {
+      showroom ??= createShowroom(renderer)
+      showroom(width, h, time)
+      frames++
+      return
+    }
+    for (const group of distant) group.count = 0
+    lamps.begin()
     leases.clear()
     recoil.fill(0)
-    for (const obj of pool.values()) obj.visible = false
+    for (const obj of active) {
+      obj.visible = false
+      obj.matrixAutoUpdate = false
+    }
+    active.length = 0
     const narrow = cam.aspect < 1
     let base = 0
     if (!frame) {
@@ -438,7 +583,7 @@ export function createScene(canvas: HTMLCanvasElement, quality: string) {
       for (let i = 0; i < 5; i++)
         place(
           i + 1,
-          { ...heroExample, kit: 0, s: 21 + i * 8, x: [6, 0.3, 3, 1.6, 5][i] },
+          { ...heroExample, kit: [7, 14, 3, 10, 0][i], s: 21 + i * 8, x: [6, 0.3, 3, 1.6, 5][i] },
           time + i,
           false,
           false,
@@ -517,7 +662,9 @@ export function createScene(canvas: HTMLCanvasElement, quality: string) {
         const age = frame.tick - e.tick
         if (age > 8 || Math.abs(victim.s - s) > 30 || victim.mode !== 'ride') continue
         const side = striker.side
-        recoil[e.target] = side * (1 - age / 9) ** 2
+        const role = e.kind === Cue.ItemHit ? Math.floor(striker.kit / 3) : 0
+        const reaction = role === 2 ? 0.7 * Math.cos(age * 2.5) : role === 3 ? 1.32 : role === 4 ? -0.85 : 1
+        recoil[e.target] = side * reaction * (1 - age / 9) ** 2
         if (age > 4) continue
         const spark = show(leaseModel('glint'), () => new T.LineSegments(flecks, glint))
         const height = e.kind === Cue.KickHit ? 0.89 : 1.28
@@ -539,7 +686,7 @@ export function createScene(canvas: HTMLCanvasElement, quality: string) {
           r,
           time,
           r.id === seat,
-          !!(mask & 2) && r.id === seat,
+          r.id === seat ? !!(mask & 2) : r.braking,
           Math.min(Math.abs(ds), Math.abs(dr)),
         )
       }
@@ -580,12 +727,7 @@ export function createScene(canvas: HTMLCanvasElement, quality: string) {
         human.translateY(0.16 * fall)
         human.rotateZ(w.dir * fall * 1.54)
         shadow(key, w.s, w.x, 1.08, 1.43)
-        const crossing = show(key + 'lines', () => {
-          const mesh = new T.InstancedMesh(stripes, stripeMat, 19)
-          const matrix = new T.Matrix4()
-          for (let j = -9; j <= 9; j++) mesh.setMatrixAt(j + 9, matrix.makeTranslation(j, 0, 0))
-          return mesh
-        })
+        const crossing = show(key + 'lines', crosswalk)
         crossing.position.copy(pos(w.s, 0, 0.023))
         crossing.rotation.set(pitch(w.s), yaw(w.s), 0, 'YXZ')
       }
@@ -597,13 +739,33 @@ export function createScene(canvas: HTMLCanvasElement, quality: string) {
         if (delta < -1.7 && delta > -10 && Math.abs(v.x - focusX) < 1.55) continue
         car(v.id, v.kind, v.s, v.x, v.v, time, chasing)
       }
+      const ahead = aheadOf(frame, p)
       for (const it of frame.items)
-        if (Math.abs(it.s - s) < 130) {
+        if ((it.power !== 9 || ahead) && (it.power !== 1 || p.kit < 3) && Math.abs(it.s - s) < 130) {
           const pickup = show(leaseModel('it' + it.power), () => badge(it.power))
           pickup.position.copy(pos(it.s, it.x, 1.05 + Math.sin(time * 3) * 0.11))
           pickup.quaternion.copy(cam.quaternion)
           pickup.children[1].rotation.y = Math.sin(time * 3) * 0.45
           shadow(leaseModel('drop'), it.s, it.x, 1.55, 1.55)
+          if ((!p.item || (p.power === 9 && !ahead)) && Math.abs(it.s - s) < 70) {
+            const zone = show(
+              leaseModel('magnet' + it.power),
+              () =>
+                new T.Mesh(
+                  ripple,
+                  new T.MeshBasicMaterial({
+                    color: powers[it.power].color,
+                    transparent: true,
+                    opacity: 0.72,
+                    depthWrite: false,
+                    toneMapped: false,
+                  }),
+                ),
+            )
+            zone.position.copy(pos(it.s, it.x, 0.045))
+            zone.rotation.set(pitch(it.s), yaw(it.s), 0, 'YXZ')
+            zone.scale.set(1.55, 1, 1.65)
+          }
         }
       effects(frame, seat, cam, time)
       if (onFoot) {
@@ -614,6 +776,14 @@ export function createScene(canvas: HTMLCanvasElement, quality: string) {
         marker.textContent = (aim.z > 1 ? '↓ ' : '▼ ') + Math.hypot(p.s - p.rs, p.x - p.rx).toFixed(1) + ' m'
       }
     }
+    for (const group of distant) {
+      group.visible = group.count > 0
+      if (group.visible) {
+        group.instanceMatrix.needsUpdate = true
+        group.instanceColor!.needsUpdate = true
+      }
+    }
+    lamps.finish()
     scenery(base, cam, stopped === null ? null : reducedMotion.matches ? 2 : stopped)
     renderer.shadowMap.autoUpdate = false
     frames++

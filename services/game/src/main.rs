@@ -8,6 +8,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::Response,
     routing::get,
+    serve::ListenerExt,
     Router,
 };
 use riot_platform::Platform;
@@ -433,9 +434,9 @@ async fn run(app: App, code: String, id: Uuid) {
     while !race.world.done {
         timer.tick().await;
         race.step(Instant::now());
-        if race.world.tick.is_multiple_of(2) || race.world.done {
-            publish.send_replace(Message::Binary(wire::encode(&race.world, &race.ack).into()));
-        }
+        // One independent snapshot per simulation step. A slow socket only
+        // retains the newest state via watch, never a FIFO of stale frames.
+        publish.send_replace(Message::Binary(wire::encode(&race.world, &race.ack).into()));
     }
     app.rooms.lock().unwrap().remove(&code, id);
     let results = race
@@ -574,7 +575,13 @@ async fn main() -> anyhow::Result<()> {
         .merge(db.router())
         .fallback_service(ServeDir::new("apps/web/dist"));
     let addr = std::env::var("BIND_ADDR").unwrap_or_else(|_| "127.0.0.1:3140".into());
-    let socket = tokio::net::TcpListener::bind(&addr).await?;
+    let socket = tokio::net::TcpListener::bind(&addr)
+        .await?
+        .tap_io(|stream| {
+            if let Err(err) = stream.set_nodelay(true) {
+                eprintln!("TCP_NODELAY: {err}");
+            }
+        });
     println!("Road Riot Online listening on {addr}");
     axum::serve(
         socket,

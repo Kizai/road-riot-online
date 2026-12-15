@@ -25,6 +25,7 @@ export type Rider = Vehicle & {
   wanted: number
   custody: number
   back: boolean
+  braking: boolean
   side: number
   finish: number
   ack?: number
@@ -75,6 +76,17 @@ export enum Cue {
   NovaHit,
   FrostHit,
   Detained,
+  Duel,
+  Double,
+  Finisher,
+  Counter,
+  Chase,
+  ChaseHit,
+  ChaseLost,
+}
+export const flightTicks = 60
+export function aheadOf(f: Frame, r: Rider) {
+  return f.riders.find((t) => t.rank + 1 === r.rank && t.mode === 'ride' && t.s > r.s && t.s < f.length)
 }
 const modes = ['ride', 'fall', 'run', 'lift', 'push', 'busted', 'finish', 'retired']
 const actions = ['', 'punch', 'kick', 'item']
@@ -157,7 +169,8 @@ export function unpack(packet: ArrayBuffer, seat: number): Frame {
       rv: r.v,
       item: !!(flags & 1),
       police: !!(flags & 2),
-      back: !!(flags & 4),
+      back: mode !== 'ride' && !!(flags & 4),
+      braking: mode === 'ride' && !!(flags & 4),
       side: flags & 8 ? 1 : -1,
     }
   })

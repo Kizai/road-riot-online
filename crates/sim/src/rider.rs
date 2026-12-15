@@ -27,11 +27,17 @@ pub enum Action {
 
 impl Action {
     // (first active tick, exclusive end, full animation, range, balance loss, shove)
-    pub(crate) fn tuning(self) -> (u32, u32, u32, f32, f32, f32) {
+    pub(crate) fn tuning(self, kit: u8) -> (u32, u32, u32, f32, f32, f32) {
         match self {
             Self::Punch => (2, 7, 12, 2.35, 35., 1.6),
             Self::Kick => (4, 10, 17, 2.7, 49., 4.1),
-            Self::Item => (4, 11, 19, 3.2, 78., 3.4),
+            Self::Item => match kit / 3 {
+                1 => (4, 10, 18, 3.0, 42., 2.1),
+                2 => (2, 6, 12, 2.4, 27., 0.45),
+                3 => (6, 12, 21, 2.65, 55., 1.65),
+                4 => (5, 12, 20, 3.8, 31., -1.9),
+                _ => (4, 11, 19, 3.2, 78., 3.4),
+            },
             Self::None => (0, 0, 1, 0., 0., 0.),
         }
     }
@@ -69,6 +75,7 @@ pub struct Rider {
     pub custody: u8,
     pub finish: f32,
     pub back: bool,
+    pub braking: bool,
     #[serde(skip)]
     pub(crate) state: State,
 }
@@ -148,6 +155,7 @@ impl Rider {
             custody: 0,
             finish: 0.,
             back: false,
+            braking: false,
             state: State {
                 progress: s,
                 ..State::default()
@@ -222,6 +230,7 @@ impl Rider {
         self.state.ticks += 1;
         self.state.attacker = self.id;
         self.state.used = 0;
+        self.braking = self.mode == Mode::Ride && mask & S != 0;
         self.state.wipeout = false;
         self.boost = self.boost.saturating_sub(1);
         self.shield = self.shield.saturating_sub(1);
@@ -335,7 +344,7 @@ impl Rider {
     fn attack(&mut self, mask: u32, side: f32, tick: u32) {
         if self.action != Action::None {
             self.state.action_tick += 1;
-            let duration = self.action.tuning().2;
+            let duration = self.action.tuning(self.kit).2;
             self.phase = self.state.action_tick as f32 / duration as f32;
             if self.state.action_tick >= duration {
                 self.action = Action::None;
@@ -368,12 +377,17 @@ impl Rider {
         let use_gear = self.has_gear() && command & L != 0;
         let use_item = self.item && command & (if self.has_gear() { U } else { L }) != 0;
         // A utility pickup should not be lost to a punch recovery animation.
-        // Only the offensive pulse observes the remount immunity window.
+        // Pulse and chase items observe the remount immunity window.
         if use_item && self.power >= 2 {
-            if self.state.cooldown > 0 || (self.power == 5 && self.state.immune > 0) {
+            if self.state.cooldown > 0 || (matches!(self.power, 5 | 9) && self.state.immune > 0) {
                 return;
             }
             self.state.queued = 0;
+            if self.power == 9 {
+                // The world only consumes this slot after confirming a valid opponent.
+                self.state.used = 9;
+                return;
+            }
             self.item = false;
             self.state.used = std::mem::take(&mut self.power);
             self.state.cooldown = 6;

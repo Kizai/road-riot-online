@@ -38,9 +38,56 @@ export async function syncGarage() {
     if (epoch === current) render()
   }
 }
-const bike =
-  '<path d="M9 27L18 15H30L39 27M9 27H23L31 18L34 11H29M10 14H18L22 19M33 13L40 14"/><circle cx="9" cy="27" r="7"/><circle cx="39" cy="27" r="7"/>'
-const helmet = '<path d="M7 24C6 0 38 0 40 20L32 28L15 33H9Z M39 20H18L23 27H34M14 12L25 17M12 28L16 26"/>'
+export const preview = { kit: 0, angle: 1.01, pilot: false, swing: -10000 }
+const styles = ['紧凑街跑', '双舱巡航', '分叉翼尾', '竞速服', '焰冠', '电弧脊甲', '重装动力甲', '银翼']
+const moves = ['自由拾取', '横扫 · 扩大间距', '速击 · 中断加速', '重击 · 压制回复', '牵引 · 拉近对手']
+function stage() {
+  return `<div id="showroom">
+    <div class="bay-tag">RR　/　DESIGN LAB　　<span>360°</span></div>
+    <div id="orbit" aria-label="拖动旋转模型"></div>
+    <div class="bay-spec"><small id="bay-spec"></small><strong id="bay-name"></strong>
+    <div><button id="rotate-left" aria-label="向左旋转">‹</button><button id="demo">演示动作</button><button id="rotate-right" aria-label="向右旋转">›</button></div></div>
+  </div>`
+}
+function bindPreview(data: Garage, sku: number) {
+  const select = (i: number) => {
+    preview.kit = i < 3 ? data.kit - (data.kit % 3) + i : (data.kit % 3) + 3 * (i - 3)
+    preview.pilot = i >= 3
+    preview.swing = -10000
+    text('bay-name', names[i])
+    text('bay-spec', styles[i] + '　 /　' + (i < 3 ? speeds[i] + ' KM/H' : moves[i - 3]))
+    el('showroom').style.setProperty('--tone', paints[i])
+    document
+      .querySelectorAll<HTMLElement>('.sku-row')
+      .forEach((row) => row.classList.toggle('inspected', Number(row.dataset.id) === i))
+  }
+  select(sku)
+  click('rotate-left', () => (preview.angle -= Math.PI / 4))
+  click('rotate-right', () => (preview.angle += Math.PI / 4))
+  click('demo', () => {
+    preview.angle = 0.43
+    preview.swing = performance.now()
+  })
+  const pad = el('orbit')
+  let start = 0,
+    angle = 0
+  pad.onpointerdown = (e) => {
+    pad.setPointerCapture(e.pointerId)
+    start = e.clientX
+    angle = preview.angle
+  }
+  pad.onpointermove = (e) => {
+    if (pad.hasPointerCapture(e.pointerId)) preview.angle = angle + (e.clientX - start) * 0.014
+  }
+  document.querySelectorAll<HTMLElement>('.sku-row').forEach((row) => {
+    const inspect = () => select(Number(row.dataset.id))
+    row.onpointerenter = (e) => {
+      if (e.pointerType === 'mouse') inspect()
+    }
+    row.querySelector('button')!.onclick = inspect
+    row.addEventListener('focusin', inspect)
+  })
+}
 function catalog(data: Garage, tab: number) {
   const kit = data.kit
   const equipped = [kit % 3, 3 + Math.floor(kit / 3)]
@@ -51,23 +98,25 @@ function catalog(data: Garage, tab: number) {
       const owned = i === 0 || i === 3 || !!(data.owned & (1 << i))
       const price = owned ? 0 : data.prices[i < 3 ? i - 1 : i - 2]
       const info = !tab
-        ? '极速 ' + speeds[i] + ' km/h'
+        ? styles[i] + ' · ' + speeds[i] + ' km/h'
         : i === 3
           ? '基础车手 · 沿途拾取'
-          : '常驻 · ' + tools[i - 3]
-      return `<button class="product" data-sku="${i}" data-price="${price}" style="--paint:${paints[i]}" ${active || price > data.credits ? 'disabled' : ''}>
- <svg viewBox="0 0 48 40">${tab ? helmet : bike}</svg>
- <span>${names[i]}<small>${info}</small></span><b>${active ? '已装备' : owned ? '装备' : price + ' 积分'}</b></button>`
+          : tools[i - 3] + ' · ' + moves[i - 3].split(' · ')[1]
+      return `<div class="sku-row" data-id="${i}" style="--paint:${paints[i]}">
+      <button class="inspect" aria-label="预览${names[i]}"><i>0${i < 3 ? i + 1 : i - 2}</i>
+      <span>${names[i]}<small>${info}</small></span></button>
+      <button class="product" data-sku="${i}" data-price="${price}" ${active || price > data.credits ? 'disabled' : ''}><b>${active ? '已装备' : owned ? '装备' : price + ' 积分'}</b></button></div>`
     })
     .join('')
   panel(
     '车手商店',
-    `<div class="wallet">可用积分 <strong>${data.credits}</strong></div>
+    `${stage()}<div class="wallet">可用积分 <strong>${data.credits}</strong></div>
  <div class="switch"><button id="bikes" aria-pressed="${!tab}">摩托车</button><button id="pilots" aria-pressed="${!!tab}">车手</button></div>
  <div class="products">${rows}</div>
  <small>${tab ? '专属装备按 L 可反复使用，摔车保留。沿路补给按 U 使用。' : '标注为平路极速，短时加速可突破上限。'}购买后永久解锁并立即装备。</small>
  <small>单机联网完赛每段 +100，联机完赛 +200，联机前三额外 +100。退赛或离线练习不计分。</small>`,
   )
+  bindPreview(data, equipped[tab])
   click('bikes', () => catalog(data, 0))
   click('pilots', () => catalog(data, 1))
   for (const button of document.querySelectorAll<HTMLButtonElement>('.product')) {
@@ -95,15 +144,17 @@ function catalog(data: Garage, tab: number) {
       }
       panel(
         '确认购买',
-        `<p>${names[sku]} · ${price} 积分</p><p>购买后剩余 ${data.credits - price} 积分</p><button id="purchase" class="hot">购买并装备</button><button class="dark" id="cancel-buy">取消</button>`,
+        `${stage()}<p>${names[sku]} · ${price} 积分</p><p>购买后剩余 ${data.credits - price} 积分</p><button id="purchase" class="hot">购买并装备</button><button class="dark" id="cancel-buy">取消</button>`,
         () => catalog(data, tab),
       )
+      bindPreview(data, sku)
       click('purchase', apply)
       click('cancel-buy', () => catalog(data, tab))
     }
   }
 }
 async function openGarage() {
+  preview.angle = 1.01
   panel('车手商店', '<p id="loading-garage">正在读取库存…</p>')
   const pending = el('loading-garage')
   const current = ++epoch

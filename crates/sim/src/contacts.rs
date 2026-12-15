@@ -28,6 +28,7 @@ struct Impact {
     hit: bool,
     source: usize,
     touching: u32,
+    role: u8,
 }
 
 impl World {
@@ -99,7 +100,7 @@ impl World {
                 continue;
             }
             let (s, x) = before[i];
-            let (start, end, _, range, loss, shove) = r.action.tuning();
+            let (start, end, _, range, loss, shove) = r.action.tuning(r.kit);
             let mut best = f32::INFINITY;
             let mut target = None;
             for o in &self.riders {
@@ -170,6 +171,9 @@ impl World {
                 impacts[j].shove += r.side * shove;
                 impacts[j].hit = true;
                 impacts[j].source = i;
+                if r.action == Action::Item {
+                    impacts[j].role = r.kit / 3;
+                }
                 if self.riders[j].shield == 0 {
                     self.events
                         .push(Event::new(self.tick, Cue::impact(r.action), i, j));
@@ -227,63 +231,71 @@ impl World {
                 r.crash(push.signum());
             } else {
                 r.state.shove = push;
-                r.state.stagger = if impact.hit { 7 } else { 5 };
+                r.state.stagger = if impact.hit { 3 } else { 5 };
                 r.state.recover = 36;
-                r.v *= if impact.hit { 0.91 } else { 0.97 };
+                if !impact.hit {
+                    r.v *= 0.97;
+                } else if impact.role == 2 {
+                    r.boost = 0;
+                    r.state.cooldown = 12;
+                } else if impact.role == 3 {
+                    r.state.recover = 75;
+                }
             }
         }
     }
 
     pub(crate) fn pickups(&mut self, before: &[Point; MAX_RIDERS]) {
-        // Test the small range of pickups swept by each bike, independent
-        // of the length of the route. Dropped items are inserted in order.
-        let mut claims = [None; MAX_RIDERS];
+        // Sweep the bike and a short magnet range. The lateral radius is
+        // smaller than half a lane. Never grant an item from client coordinates.
+        const REACH: Point = (1.65, 1.55);
+        let mut claims = Vec::new();
         for r in &self.riders {
-            if r.mode != Mode::Ride || r.item || r.air > 1.2 {
+            if r.mode != Mode::Ride || (r.item && !self.can_replace_chase(r)) || r.air > 1.2 {
                 continue;
             }
             let (s, x) = before[r.id];
-            let start = self.items.partition_point(|i| i.s < s.min(r.s) - 1.);
-            for (idx, item) in self.items.iter().enumerate().skip(start) {
-                if item.s > s.max(r.s) + 1. {
+            let start = self.items.partition_point(|i| i.s < s.min(r.s) - REACH.0);
+            for item in &self.items[start..] {
+                if item.s > s.max(r.s) + REACH.0 {
                     break;
                 }
-                // Leave single-use melee pickups for riders without permanent gear.
-                if item.power == 1 && r.has_gear() {
+                if (item.power == 1 && r.has_gear())
+                    || (item.power == 9 && !self.can_take_chase(r, item))
+                {
                     continue;
                 }
                 if let Some(at) = entry(
                     (s - item.s, x - item.x),
                     (r.s - item.s, r.x - item.x),
-                    (1., 1.25),
+                    REACH,
                 ) {
                     let tie = mix(self.seed ^ item.id as u32 ^ r.id as u32);
-                    claims[r.id] = Some((idx, at, tie, r.id));
-                    break;
+                    claims.push((at, item.s, item.id, tie, r.id, item.power));
                 }
             }
         }
-        for (idx, at, tie, id) in claims.iter().flatten().copied() {
-            if claims
-                .iter()
-                .flatten()
-                .any(|&(j, t, k, r)| j == idx && (t, k, r) < (at, tie, id))
-            {
+        if claims.is_empty() {
+            return;
+        }
+        // Resolve by first contact. A rider losing one contest can still
+        // collect a different overlapping drop in the same tick.
+        claims.sort_unstable_by(|a, b| a.partial_cmp(b).unwrap());
+        let mut taken = [0; MAX_RIDERS];
+        let mut count = 0;
+        for (_, _, item, _, id, power) in claims {
+            let rider = &self.riders[id];
+            if (rider.item && !self.can_replace_chase(rider)) || taken[..count].contains(&item) {
                 continue;
             }
-            let item = &self.items[idx];
+            taken[count] = item;
+            count += 1;
             let rider = &mut self.riders[id];
             rider.item = true;
-            rider.power = item.power;
-            rider.state.item_id = item.id;
+            rider.power = power;
+            rider.state.item_id = item;
             self.events.push(Event::new(self.tick, Cue::Pickup, id, id));
         }
-        if claims.iter().any(Option::is_some) {
-            let mut n = 0;
-            self.items.retain(|_| {
-                n += 1;
-                !claims.iter().flatten().any(|c| c.0 == n - 1)
-            });
-        }
+        self.items.retain(|item| !taken[..count].contains(&item.id));
     }
 }

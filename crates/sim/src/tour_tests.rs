@@ -269,7 +269,12 @@ fn barriers_trigger_once_and_shield_works_on_all_three() {
             w.riders[1].shield = if protected { 60 } else { 0 };
             w.step(&[L]);
             assert_eq!(w.hazards.len(), 1);
-            wait(&mut w, 9);
+            for _ in 0..9 {
+                if w.hazards.is_empty() {
+                    break;
+                }
+                w.step(&[]);
+            }
             assert!(w.hazards.is_empty());
             let cue = if protected {
                 Cue::Block as u8
@@ -278,6 +283,20 @@ fn barriers_trigger_once_and_shield_works_on_all_three() {
             };
             assert_eq!(w.events.iter().filter(|e| e.kind == cue).count(), 1);
             assert_eq!(w.riders[0].wanted, u8::from(!protected));
+            let r = &w.riders[1];
+            if protected {
+                assert_eq!((r.state.cooldown, r.air, r.stability), (0, 0., 100.));
+            } else {
+                match power {
+                    6 => assert!(r.state.cooldown > 0 && r.stability == 82.),
+                    7 => {
+                        assert!(r.air > 0. && r.stability == 55.);
+                        wait(&mut w, 30);
+                        assert_eq!(w.riders[1].air, 0.);
+                    }
+                    _ => assert!(r.skid.abs() > 1. && r.risk > 0.),
+                }
+            }
         }
     }
 }
@@ -307,4 +326,239 @@ fn shield_absorbs_head_on_traffic_without_spending_remaining_time() {
     assert_eq!(w.riders[0].mode, Mode::Ride);
     assert_eq!(w.riders[0].shield, 124);
     assert!(w.events.iter().any(|e| e.kind == Cue::Block as u8));
+}
+
+#[test]
+fn high_speed_pickup_sweeps_edges_without_collecting_across_lanes() {
+    for (offset, expected) in [(1.48, true), (-1.48, true), (1.8, false), (-2.0, false)] {
+        let mut w = World::new(1, 1, 24);
+        w.riders[0].v = 71.;
+        w.items[0].s = 1.15;
+        w.items[0].x = w.riders[0].x + offset;
+        w.step(&[W]);
+        assert_eq!(w.riders[0].item, expected);
+        assert_eq!(w.items[0].id, usize::from(expected));
+    }
+}
+
+#[test]
+fn simultaneous_contest_can_fall_back_to_another_drop_without_overwriting() {
+    let mut w = World::new(2, 2, 42);
+    for item in &mut w.items[..3] {
+        item.s = 0.;
+        item.x = 3.125;
+    }
+    w.step(&[]);
+    let mut got = [w.riders[0].power, w.riders[1].power];
+    got.sort();
+    assert_eq!(got, [1, 2]);
+    assert_eq!(w.items[0].power, 3);
+    w.step(&[]);
+    assert_eq!(w.items[0].power, 3);
+    assert_eq!(
+        w.events
+            .iter()
+            .filter(|e| e.kind == Cue::Pickup as u8)
+            .count(),
+        2
+    );
+}
+
+fn side_by_side(kit: u8) -> World {
+    let mut w = World::new(2, 2, 42);
+    w.configure(Route::default(), &[kit, 0]);
+    wait(&mut w, OPENING);
+    for r in &mut w.riders {
+        r.s = 12.;
+        r.x = 2. + 1.8 * r.id as f32;
+        r.v = 34.;
+    }
+    w
+}
+
+#[test]
+fn permanent_gear_has_distinct_timing_and_outcomes() {
+    for (kit, delay, balance) in [(3, 5, 58.), (6, 3, 73.), (9, 7, 45.), (12, 6, 69.)] {
+        let mut w = side_by_side(kit);
+        for _ in 1..delay {
+            w.step(&[W | L, W]);
+            assert_eq!(w.riders[1].stability, 100.);
+        }
+        w.step(&[W | L, W]);
+        let target = &w.riders[1];
+        assert_eq!(target.stability, balance);
+        assert_eq!(target.v, w.riders[0].v);
+        assert!(w.events.iter().any(Event::link));
+        match kit {
+            3 => assert!(target.state.shove > 2.),
+            6 => assert_eq!(target.state.cooldown, 12),
+            9 => assert_eq!(target.state.recover, 75),
+            _ => assert!(target.state.shove < 0.),
+        }
+    }
+}
+
+#[test]
+fn exchanges_allow_counter_braking_and_finishing() {
+    let mut w = side_by_side(6);
+    for _ in 0..3 {
+        w.step(&[W | L, W]);
+    }
+    assert!(w.events.iter().any(Event::link));
+    for _ in 0..8 {
+        w.step(&[W, W | J]);
+    }
+    assert!(w
+        .events
+        .iter()
+        .any(|e| e.kind == Cue::Counter as u8 && e.actor == 1));
+    w.step(&[W, S]);
+    assert!(!w.events.iter().any(Event::link));
+
+    let mut w = side_by_side(6);
+    let mut hits = Vec::new();
+    for _ in 0..32 {
+        w.step(&[W | L, W]);
+        hits.extend(
+            w.events
+                .iter()
+                .filter(|e| e.tick == w.tick && (e.link() || e.kind == Cue::Finisher as u8))
+                .map(|e| e.kind),
+        );
+    }
+    assert_eq!(hits, [28, 29, 30]);
+    assert_eq!(w.riders[1].mode, Mode::Fall);
+}
+
+#[test]
+fn a_direct_knockdown_on_the_third_hit_also_plays_the_finisher() {
+    let mut w = side_by_side(6);
+    w.riders[1].stability = 75.;
+    for _ in 0..29 {
+        w.step(&[W | L, W]);
+    }
+    assert_eq!(w.riders[1].mode, Mode::Fall);
+    for cue in [Cue::Finisher, Cue::Down] {
+        assert_eq!(w.events.iter().filter(|e| e.kind == cue as u8).count(), 1);
+    }
+    assert!(!w.events.iter().any(Event::link));
+}
+
+#[test]
+fn links_expire_and_shields_prevent_contact() {
+    let mut w = side_by_side(6);
+    w.riders[1].shield = 30;
+    for _ in 0..6 {
+        w.step(&[W | L, W]);
+    }
+    assert!(!w.events.iter().any(Event::link));
+    assert_eq!(w.riders[1].stability, 100.);
+    let mut w = side_by_side(6);
+    for _ in 0..3 {
+        w.step(&[W | L, W]);
+    }
+    for _ in 1..HZ {
+        w.step(&[W, W]);
+    }
+    assert!(w.events.iter().any(Event::link));
+    w.step(&[W, W]);
+    assert!(!w.events.iter().any(Event::link));
+}
+
+fn chase_grid(seat: usize) -> World {
+    let mut w = World::new(3, 3, 41);
+    wait(&mut w, OPENING);
+    for (r, s) in w.riders.iter_mut().zip([15., 80., 145.]) {
+        r.s = s;
+        r.x = 3.;
+        r.v = 0.;
+        r.state.progress = s;
+    }
+    w.rank();
+    let mut item = w
+        .items
+        .remove(w.items.iter().position(|d| d.power == 9).unwrap());
+    item.s = w.riders[seat].s;
+    item.x = w.riders[seat].x;
+    let pos = w.items.partition_point(|i| i.s < item.s);
+    w.items.insert(pos, item);
+    w.step(&[]);
+    w
+}
+
+#[test]
+fn chase_hits_only_the_preceding_rank_after_two_seconds() {
+    for seat in [0, 1] {
+        let mut w = chase_grid(seat);
+        assert_eq!(w.riders[seat].power, 9);
+        let mut input = [0; 3];
+        if seat == 1 {
+            w.riders[seat].kit = 7;
+            input[seat] = U;
+        } else {
+            input[seat] = L;
+        }
+        w.step(&input);
+        let launch = Event::new(w.tick, Cue::Chase, seat, seat + 1);
+        assert!(w.events.contains(&launch));
+        assert!(!w.riders[seat].item);
+        wait(&mut w, 59);
+        assert!(w.events.contains(&launch));
+        assert!(w.riders.iter().all(|r| r.mode == Mode::Ride));
+        w.step(&[]);
+        assert!(!w.events.contains(&launch));
+        assert!(w
+            .events
+            .contains(&Event::new(w.tick, Cue::ChaseHit, seat, seat + 1)));
+        assert!(w
+            .events
+            .contains(&Event::new(w.tick, Cue::Down, seat + 1, seat)));
+        assert_eq!(w.riders[seat + 1].mode, Mode::Fall);
+        assert_eq!(w.riders[seat].wanted, 1);
+        assert_eq!(w.riders.iter().filter(|r| r.mode == Mode::Fall).count(), 1);
+    }
+}
+
+#[test]
+fn chase_respects_last_tick_shield_and_cancels_after_passing() {
+    for protected in [true, false] {
+        let mut w = chase_grid(0);
+        w.step(&[L]);
+        wait(&mut w, 59);
+        if protected {
+            w.riders[1].item = true;
+            w.riders[1].power = 2;
+        } else {
+            w.riders[0].s = 95.;
+        }
+        w.step(&[0, L]);
+        assert!(w.events.contains(&Event::new(w.tick, Cue::ChaseLost, 0, 1)));
+        assert_eq!(w.riders[0].wanted, 0);
+        assert!(w.riders.iter().all(|r| r.mode == Mode::Ride));
+        assert_eq!(
+            w.events.iter().any(|e| e.kind == Cue::Block as u8),
+            protected
+        );
+    }
+}
+
+#[test]
+fn leading_or_unavailable_rider_does_not_waste_chase() {
+    assert!(!chase_grid(2).riders[2].item);
+    let mut w = chase_grid(0);
+    w.riders[1].crash(1.);
+    w.step(&[L]);
+    assert_eq!(w.riders[0].power, 9);
+    assert!(!w.events.iter().any(|e| e.kind == Cue::Chase as u8));
+    w.items.insert(
+        0,
+        Item {
+            id: 888,
+            power: 3,
+            s: 15.,
+            x: 3.,
+        },
+    );
+    w.step(&[]);
+    assert_eq!(w.riders[0].power, 3);
 }

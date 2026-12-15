@@ -997,8 +997,8 @@ article li,
   position: absolute;
   z-index: -1;
   inset: -6% -6% 0;
-  background: linear-gradient(170deg, #48515a, #161c22 28%, #090c10 85%, #212b33);
-  border-radius: 50% 50% 0 0/91% 91% 0 0;
+  background: linear-gradient(175deg, #11415cd9, #051422eb 38%, #060b15ee);
+  clip-path: polygon(0 45%, 25% 5%, 40% 5%, 43% 0, 57% 0, 60% 5%, 75% 5%, 100% 45%, 93% 100%, 7% 100%);
   box-shadow:
     inset 0 3px 1px #e2edf246,
     0 -4px 20px #0004;
@@ -1669,4 +1669,221 @@ article li,
     padding: 9px;
     min-height: 40px;
   }
+}
+
+/* Interactive garage. The left side is rendered in the race WebGL context. */
+body:has(#modal:not([hidden]) #showroom) :is(#home, #shade) {
+  visibility: hidden;
+}
+#modal:has(#showroom) {
+  --panel: min(430px, 38vw);
+  display: flex;
+  justify-content: flex-end;
+  align-items: stretch;
+  padding: 0;
+  backdrop-filter: none;
+  background: linear-gradient(0deg, #040a13b0, transparent 24%, transparent 70%, #03061280);
+}
+#modal:has(#showroom) article {
+  width: var(--panel);
+  max-height: none;
+  border: 0;
+  border-left: 1px solid #76d8fe30;
+  box-shadow: none;
+  background: linear-gradient(150deg, #112633f5, #090e18fa 60%);
+  padding: clamp(22px, 4vh, 58px) 24px;
+}
+#modal:has(#showroom) .eyebrow {
+  color: #91b6c9;
+}
+#modal:has(#showroom) h2 {
+  font-style: italic;
+  margin: 12px 0;
+}
+#showroom {
+  position: fixed;
+  inset: 0 var(--panel) 0 0;
+}
+#orbit {
+  position: absolute;
+  inset: 0;
+  cursor: grab;
+  touch-action: none;
+}
+#orbit:active {
+  cursor: grabbing;
+}
+.bay-tag,
+.bay-spec {
+  position: absolute;
+  left: 5%;
+  font: bold italic 13px Arial;
+  letter-spacing: 0.12em;
+}
+.bay-tag {
+  top: 6%;
+  color: #daf4ff;
+}
+.bay-tag span {
+  color: var(--tone);
+  font-style: normal;
+}
+.bay-spec {
+  bottom: 6%;
+  width: 90%;
+  pointer-events: none;
+}
+.bay-spec strong {
+  display: block;
+  font:
+    bold italic clamp(26px, 3.2vw, 58px)/1.2 'PingFang SC',
+    sans-serif;
+  letter-spacing: -0.045em;
+}
+#body #bay-spec {
+  color: var(--tone);
+  font-weight: 800;
+  display: block;
+  margin-bottom: 6px;
+}
+.bay-spec div {
+  position: absolute;
+  bottom: 0;
+  right: 0;
+  display: flex;
+  gap: 6px;
+  pointer-events: auto;
+}
+#showroom .bay-spec button {
+  background: #142532ce;
+  border: 1px solid #adcddd58;
+  width: auto;
+  min-width: 39px;
+  height: 39px;
+  padding: 0 10px;
+  font-size: 22px;
+}
+#showroom .bay-spec #demo {
+  font-size: 13px;
+}
+#showroom .bay-spec button:hover {
+  border-color: var(--tone);
+}
+#body .sku-row {
+  display: flex;
+  align-items: center;
+  background: #1a2a3977;
+  border: 1px solid #b9e0ff17;
+  border-left: 3px solid var(--paint);
+  padding-right: 9px;
+}
+#body .sku-row.inspected {
+  background: linear-gradient(90deg, color-mix(in srgb, var(--paint) 19%, transparent), #192530);
+  border-color: var(--paint);
+}
+#body .sku-row .inspect {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 10px;
+  text-align: left;
+  background: none;
+  border: 0;
+}
+.inspect i {
+  color: var(--paint);
+  font: italic 900 18px Arial;
+}
+.inspect span {
+  display: grid;
+  gap: 2px;
+}
+#body .sku-row .product {
+  width: auto;
+  padding: 7px 9px;
+}
+#body .sku-row .product b {
+  font-size: 12px;
+}
+#body .sku-row small {
+  font-weight: 400;
+  font-size: 11px;
+}
+@media (max-width: 780px) {
+  #modal:has(#showroom) {
+    align-items: flex-end;
+  }
+  #modal:has(#showroom) article {
+    width: 100%;
+    height: 55dvh;
+    padding: 16px;
+  }
+  #modal:has(#showroom) .eyebrow {
+    display: none;
+  }
+  #modal:has(#showroom) h2 {
+    margin: 0;
+    font-size: 22px;
+  }
+  #showroom {
+    inset: 0 0 55dvh;
+  }
+  .bay-tag {
+    top: 5%;
+    font-size: 10px;
+  }
+  .bay-spec strong {
+    font-size: 23px;
+  }
+  #body #bay-spec {
+    font-size: 10px;
+    letter-spacing: 0;
+  }
+  #showroom .bay-spec button {
+    min-width: 30px;
+    height: 33px;
+    padding: 0 6px;
+  }
+}
+
+#exchange {
+  --tone: #75f5ff;
+  position: absolute;
+  left: 50%;
+  top: 24%;
+  transform: translateX(-50%) skew(-10deg);
+  padding: 6px 16px 9px;
+  color: var(--tone);
+  background: linear-gradient(100deg, #061523df, #0b1e2ff5);
+  border-inline: 2px solid var(--tone);
+  font-size: clamp(12px, 1.2vw, 18px);
+  white-space: nowrap;
+  display: flex;
+  gap: 16px;
+  align-items: center;
+}
+#exchange.defending {
+  --tone: #ff8870;
+}
+#exchange span {
+  color: white;
+  font-weight: 700;
+  font-size: 0.86em;
+}
+#exchange i {
+  position: absolute;
+  inset: auto 0 0;
+  height: 3px;
+  background: var(--tone);
+  transform-origin: left;
+  transform: scaleX(var(--window));
+  box-shadow: 0 0 10px var(--tone);
+}
+#hud:has(#exchange:not([hidden])) #sector-banner {
+  visibility: hidden;
+}
+#digital {
+  color: #c2faff;
+  text-shadow: 0 0 14px #2acbff91;
 }

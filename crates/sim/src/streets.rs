@@ -55,7 +55,12 @@ impl World {
         self.walkers.clear();
         for r in &mut self.riders {
             r.route = route;
-            r.kit = kits.get(r.id).copied().unwrap_or(0).min(14);
+            r.kit = if r.id >= self.humans && r.id % 3 == 1 {
+                // A deterministic mix of rivals; player loadouts remain account-owned.
+                3 * (1 + ((r.id / 3) % 4) as u8) + (r.id / 3 % 3) as u8
+            } else {
+                kits.get(r.id).copied().unwrap_or(0).min(14)
+            };
         }
         for (i, &stage) in route.stages[..route.count].iter().enumerate() {
             let crossings: &[f32] = match stage {

@@ -199,17 +199,27 @@ fn pursuit_stops_a_stationary_rider_only() {
 }
 
 #[test]
-fn full_bot_grid_reaches_finish_and_external_inputs_cannot_drive_bots() {
+fn full_bot_grid_resolves_and_external_inputs_cannot_drive_bots() {
     let mut w = World::new(24, 0, 42);
+    let mut control = World::new(24, 0, 42);
     for _ in 0..MAX_TIME {
         w.step(&[S; 24]);
+        control.step(&[]);
         if w.done {
             break;
         }
     }
     assert!(w.done);
-    assert!(w.riders.iter().all(|r| r.mode == Mode::Finish));
-    assert!(w.riders.iter().all(|r| r.finish > 600.));
+    assert_eq!(w.snapshot(), control.snapshot());
+    // Rivals with permanent gear can accumulate wanted levels, too.
+    assert!(w.riders.iter().filter(|r| r.mode == Mode::Finish).count() >= 20);
+    for r in &w.riders {
+        match r.mode {
+            Mode::Finish => assert!(r.finish > 600.),
+            Mode::Busted => assert_eq!(r.custody, 100),
+            _ => panic!("rider {} stranded at {}", r.id, r.s),
+        }
+    }
 }
 
 #[test]

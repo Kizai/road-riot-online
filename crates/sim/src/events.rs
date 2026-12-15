@@ -1,6 +1,6 @@
 use super::*;
 
-// Replicate short-lived events for 400 ms, including contacts between snapshots.
+// Keep one-shots for 400 ms. Active duel markers last up to one second.
 // The client consumes each simulation tick once, even on a slow render frame.
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Event {
@@ -39,6 +39,13 @@ pub enum Cue {
     NovaHit,
     FrostHit,
     Detained,
+    Duel,
+    Double,
+    Finisher,
+    Counter,
+    Chase,
+    ChaseHit,
+    ChaseLost,
 }
 impl Cue {
     pub(crate) fn swing(a: Action) -> Self {

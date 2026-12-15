@@ -272,6 +272,16 @@ export class Fixtures {
       mesh.setMatrixAt(j, m)
       mesh.setColorAt(j, this.colors[i])
     })
+    // The shadow map spans only 34 metres. Skip sub-pixel trim in its
+    // separate draw, restoring the full detail count for the color pass.
+    let colorCount = 0
+    mesh.onBeforeShadow = () => {
+      colorCount = mesh.count
+      mesh.count = coarse
+    }
+    mesh.onAfterShadow = () => {
+      mesh.count = colorCount
+    }
     mesh.userData.coarse = coarse
     mesh.castShadow = material === iron || material === galvanized
     mesh.receiveShadow = true

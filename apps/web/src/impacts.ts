@@ -2,7 +2,8 @@ import { Cue, type Frame } from './state'
 import { sectionAt } from './course'
 
 // All layers are pre-mixed once per cue. One BufferSource per event even for a pileup.
-const checkpoint = Cue.Detained + 1
+const checkpoint = Cue.ChaseLost + 1
+const special = checkpoint + 1
 const rate = 24000
 const tau = Math.PI * 2
 function sample(ctx: AudioContext, cue: number) {
@@ -88,6 +89,27 @@ function sample(ctx: AudioContext, cue: number) {
       slam(0, 88, 1.2)
       slam(0.046, 126, 0.55)
       break
+    case Cue.Counter:
+    case Cue.Double:
+    case Cue.Finisher:
+      note(0, 300, 640, 0.15, 0.26)
+      note(0.065, 600, cue === Cue.Finisher ? 1650 : 990, 0.26, 0.29)
+      break
+    case special:
+      slam(0, 84, 1.16)
+      grit(0.02, 0.19, 4100, 490, 0.7)
+      break
+    case special + 1:
+      note(0, 1800, 145, 0.23, 0.46)
+      grit(0.01, 0.28, 8000, 2200, 0.77, 0.002, 4, 0.86)
+      break
+    case special + 2:
+      slam(0, 70, 1.21)
+      clang(0.022, 422, 0.78)
+      break
+    case special + 3:
+      for (let j = 0; j < 5; j++) clang(j * 0.041, 746 + j * 118, 0.31)
+      break
     case Cue.ItemHit:
       slam(0, 111, 1.1)
       clang(0.012, 609, 0.54)
@@ -142,6 +164,19 @@ function sample(ctx: AudioContext, cue: number) {
       for (let i = 0; i < 4; i++) grit(i * 0.046, 0.17, 6000, 550, 0.72, 0.063)
       slam(0, 193, 0.75)
       break
+    case Cue.Chase:
+      note(0, 580, 1260, 0.18, 0.28)
+      note(0.16, 580, 1260, 0.18, 0.28)
+      grit(0.04, 0.69, 300, 5600, 0.86, 0.14, 2.1)
+      break
+    case Cue.ChaseLost:
+      note(0, 740, 210, 0.31, 0.2)
+      break
+    case Cue.ChaseHit:
+      slam(0, 100, 1)
+      note(0.06, 310, 44, 0.64, 0.5)
+      grit(0.03, 0.71, 5600, 90, 0.78, 0.23)
+      break
     case Cue.NovaHit:
       slam(0, 88, 1)
       grit(0.01, 0.62, 4700, 110, 0.92, 0.18)
@@ -191,7 +226,7 @@ export class Impacts {
     const warm = () => {
       if (this.ctx.state === 'closed') return
       if (!this.bank.has(kind)) this.bank.set(kind, sample(this.ctx, kind))
-      if (++kind <= checkpoint) queue()
+      if (++kind <= special + 3) queue()
     }
     const queue = () => {
       if (typeof window.requestIdleCallback === 'function') window.requestIdleCallback(warm, { timeout: 130 })
@@ -234,7 +269,7 @@ export class Impacts {
     let ambient = 0
     let pulse = false
     for (const e of f.events) {
-      if (e.tick <= last) continue
+      if (e.tick <= last || e.kind === Cue.Duel) continue
       const near = f.riders[e.actor]
       const own = e.actor === seat || e.target === seat
       if (!near) continue
@@ -253,7 +288,13 @@ export class Impacts {
       if (own && hit) this.duck()
       const level = own ? (hit ? 0.92 : 0.78) : 0.34 / (1 + d * 0.16)
       const pan = Math.max(-0.72, Math.min(0.72, (near.rx - me.rx) * 0.135))
-      this.sound(e.kind, level, pan, e.kind === Cue.Down ? 0.07 : 0)
+      const role = Math.floor(near.kit / 3)
+      this.sound(
+        e.kind === Cue.ItemHit && role ? special + role - 1 : e.kind,
+        level,
+        pan,
+        e.kind === Cue.Down ? 0.07 : 0,
+      )
     }
   }
 }

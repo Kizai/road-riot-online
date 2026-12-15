@@ -63,18 +63,33 @@ impl World {
             }
         }
         speed = speed.clamp(39., 59.);
-        let home: f32 = [-6., -2., 0., 2., 4., 6.][(style as usize / 17) % 6];
-        // Each rider observes traffic at 3–6 Hz. Reconstruct the relative
+        let mut home: f32 = [-6., -2., 0., 2., 4., 6.][(style as usize / 17) % 6];
+        // After a fall, return to the right for cruising. Passing on the
+        // left remains possible, but avoid repeating the same head-on run.
+        let remount = self.tick.saturating_sub(r.state.ticks);
+        if remount > 0 && home < 0. && r.state.ticks < 45 * HZ {
+            home = home.abs();
+        }
+        // Each rider observes traffic at 2–6 Hz. Reconstruct the relative
         // range at the last observation so a new threat cannot be read early.
-        let scan = 5 + (style / 13) % 6;
+        let wrong_way = r.x < -0.8;
+        let scan = 5 + (style / 13) % 6 + if wrong_way { 3 } else { 0 };
+        if wrong_way {
+            speed -= 2.5;
+        }
         let latency = ((self.tick + style % scan) % scan) as f32 * DT;
         // Treat remounting as a fresh attempt. Otherwise a rider may make
         // exactly the same mistake every time they catch the same truck.
-        let remount = self.tick.saturating_sub(r.state.ticks);
         let cautious = remount > 0 && r.state.ticks < 12 * HZ;
         let horizon = 1.07 + (style % 10) as f32 * 0.062 + if cautious { 0.25 } else { 0. };
         let lanes = [-6_f32, -4., -2., 0., 2., 4., 6., 7.8];
         let mut scores = lanes.map(|lane| (lane - home).abs() * 0.52 + (lane - r.x).abs() * 0.4);
+        // A pass can still use the other side, but avoid cruising there.
+        for (x, score) in lanes.iter().zip(&mut scores) {
+            if *x < 0. {
+                *score += 1.35;
+            }
+        }
         if duel && gap.abs() < 22. {
             let sign = if r.x < player.x { -1. } else { 1. };
             for (x, score) in lanes.iter().zip(&mut scores) {
@@ -87,7 +102,9 @@ impl World {
         }
         if !r.item {
             let at = self.items.partition_point(|p| p.s < r.s);
-            if let Some(drop) = self.items.get(at) {
+            if let Some(drop) = self.items[at..].iter().find(|d| {
+                (d.power != 1 || !r.has_gear()) && (d.power != 9 || self.can_take_chase(r, d))
+            }) {
                 let ds = drop.s - r.s;
                 if ds < r.v * 1.45 && (drop.x - r.x).abs() < 4.5 {
                     for (x, score) in lanes.iter().zip(&mut scores) {
@@ -107,9 +124,18 @@ impl World {
             // not a random roll every frame. The late dodge can still succeed.
             let perception = mix(style ^ (t.id as u32 * 413) ^ remount);
             let distracted = duel && gap.abs() < 7. || r.action != Action::None;
-            let late = !cautious && perception % 100 < if distracted { 8 } else { 2 };
+            let approaching = t.v < 0. && wrong_way;
+            let lapse = match (approaching, distracted) {
+                (true, true) => 20,
+                (true, false) => 10,
+                (false, true) => 8,
+                (false, false) => 2,
+            };
+            let late = !cautious && perception % 100 < lapse;
             let notice = if late {
                 0.36 + ((perception / 100) % 6) as f32 * 0.037
+            } else if approaching && !cautious {
+                horizon * 0.78
             } else {
                 horizon
             };
@@ -164,6 +190,7 @@ impl World {
                 }
                 4 => r.stability <= 70.,
                 5 => in_range,
+                9 => self.chase_target(r).is_some(),
                 6..=8 => self.riders.iter().any(|o| {
                     o.id != r.id
                         && o.mode == Mode::Ride
@@ -172,10 +199,24 @@ impl World {
                 }),
                 _ => false,
             };
+        // A nearby rival has a chance to reply during an exchange. They
+        // still turn and attack through normal input and recovery rules.
+        let reply = self.events.iter().any(|e| {
+            e.link()
+                && e.target as usize == r.id
+                && self.tick - e.tick == 10 + style % 9
+                && !style.is_multiple_of(3)
+        });
         let action = if use_power {
-            L
-        } else if beside && (self.tick + style % 75).is_multiple_of(75) {
-            if style.is_multiple_of(3) {
+            if r.has_gear() {
+                U
+            } else {
+                L
+            }
+        } else if beside && (reply || (self.tick + style % 75).is_multiple_of(75)) {
+            if r.has_gear() {
+                L
+            } else if style.is_multiple_of(3) {
                 K
             } else {
                 J
@@ -200,6 +241,7 @@ mod tests {
     fn bots_save_each_power_for_a_matching_situation() {
         let mut w = World::new(2, 0, 9);
         w.tick = 120;
+        w.riders[0].state.ticks = w.tick; // Fresh rider, not a remount.
         w.riders[0].item = true;
         w.riders[1].s = 20.;
         for power in 1..=5 {

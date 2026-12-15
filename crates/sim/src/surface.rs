@@ -92,21 +92,19 @@ pub(crate) fn flight(r: &mut Rider, old: f32, h: f32) {
     let index = (old / 768.) as u32;
     let centre = (index * 768 + 384) as f32;
     let stage = r.route.stage(centre);
-    if centre < 1024.
+    let flat = centre < 1024.
         || stage == 6
         || centre > r.route.length() - 150.
-        || (stage != 5 && index.is_multiple_of(2))
-    {
-        return;
-    }
+        || (stage != 5 && index.is_multiple_of(2));
     let d = old - centre;
     let next = r.s - centre;
-    if d < -19. && next >= -19. && r.v > 48. {
+    if !flat && d < -19. && next >= -19. && r.v > 48. {
         // Velocity tangent to the approach, measured from the last contact.
         r.vy = r.v * (-31.2 * d / (79. * 79.)) * (1. - (d / 79.).powi(2)).powi(2);
     }
     if r.air > 0. || r.vy > 0. {
-        r.air = (r.air + height(d) - height(next) + r.vy * h - 4.905 * h * h).max(0.);
+        let terrain = if flat { 0. } else { height(d) - height(next) };
+        r.air = (r.air + terrain + r.vy * h - 4.905 * h * h).max(0.);
         r.vy = if r.air > 0. { r.vy - 9.81 * h } else { 0. };
     }
 }

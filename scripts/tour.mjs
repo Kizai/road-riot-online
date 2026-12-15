@@ -16,7 +16,7 @@ const fight = []
 sim.reset(2, 2, 42)
 for (let i = 1; i <= 161; i++) {
   sim.advance(i <= 16 ? 9 : i <= 40 ? 2 : [91, 115].includes(i) ? 16 : i === 139 ? 32 : 0)
-  // Discard every odd tick to mimic online 15 Hz delivery.
+  // Discard every odd tick to test event delivery under snapshot loss.
   if (i >= 86 && !(i % 2)) fight.push(read())
 }
 const events = new Set(fight.flatMap((f) => f.events.map((e) => e.tick + '=' + e.kind)))
@@ -68,9 +68,13 @@ while (!f.done && f.tick < 63000) {
     ['duel', f.events.some((e) => e.tick === f.tick && e.target === 0 && [4, 5, 6].includes(e.kind))],
   ])
     if (keep && !moments.has(name)) moments.set(name, f)
+  // When wanted and low on stability, avoid a close patrol instead of riding the
+  // centre line into the intercept. Use only information visible to the rider.
+  const avoid = p.wanted && p.stability < 70 && p.police && patrol && Math.abs(patrol.s - p.s) < 6
+  const lane = avoid ? (patrol.x < p.x ? 6.5 : 1.5) : 4
   const mask =
     p.mode === 'ride'
-      ? 1 | (dx < 3.87 ? 8 : dx > 4.13 ? 4 : 0) | (p.power && f.tick % 23 === 0 ? 64 : 0)
+      ? 1 | (dx < lane - 0.13 ? 8 : dx > lane + 0.13 ? 4 : 0) | (p.power && f.tick % 23 === 0 ? 64 : 0)
       : p.mode === 'run'
         ? 256 |
           128 |
@@ -84,6 +88,61 @@ while (!f.done && f.tick < 63000) {
   f = read()
   if (p.mode === 'ride' && f.riders[0].mode === 'fall') crashes++
   if (f.riders[0].finish) break
+}
+// Separate driving scenarios keep coverage of close contact and hazards even
+// when the full-distance run avoids crashes or outruns the rival pack.
+sim.reset(24, 1, 1)
+sim.configure(0, 7)
+for (let i = 1; i <= 680; i++) {
+  sim.advance(1 | (i >= 89 && i <= 240 ? 64 : 0))
+  const snap = read(),
+    p = snap.riders[0]
+  if (!moments.has('link') && snap.events.some((e) => e.actor === 0 && e.kind === 28 && e.tick === i - 4))
+    moments.set('link', snap)
+  if (!moments.has('tumble') && p.mode === 'fall' && p.phase > 0.29 && p.phase < 0.41)
+    moments.set('tumble', snap)
+}
+sim.reset(24, 1, 87213)
+let follow = 1
+for (let i = 1; i <= 1200 && !moments.has('hazard'); i++) {
+  sim.advance(follow)
+  if (i % 3 !== 1) continue
+  const snap = read(),
+    p = snap.riders[0],
+    dx = p.x + p.lean * 0.54
+  if (snap.hazards.some((h) => h.s > p.s + 8 && h.s < p.s + 13)) moments.set('hazard', snap)
+  follow = (p.v < 54 ? 1 : 0) | (dx < 3.84 ? 8 : dx > 4.16 ? 4 : 0)
+}
+// Trail the pack into the first catch-up pickup with a permanent kit.
+sim.reset(24, 1, 7)
+sim.configure(0, 7)
+let mask = 0,
+  locked = -1,
+  launched = 0
+for (let i = 0; i < 700; i++) {
+  sim.advance(mask)
+  const snap = read(),
+    rider = snap.riders[0],
+    dx = rider.x + rider.lean * 0.54
+  mask = (i > 30 ? 1 : 0) | (dx < 3.85 ? 8 : dx > 4.15 ? 4 : 0) | (rider.power ? 2048 : 0)
+  if (rider.power === 9) powers.add(9)
+  for (const e of snap.events) {
+    if (e.actor !== 0) continue
+    if (e.kind === 32) {
+      if (!launched) {
+        launched = e.tick
+        locked = e.target
+        assert.equal(snap.riders[locked].rank, rider.rank - 1)
+      }
+      if (snap.tick - e.tick === 13) moments.set('chase', snap)
+    }
+    if (e.kind === 33 && e.tick === snap.tick) {
+      assert.equal(e.tick - launched, 60)
+      assert.equal(e.target, locked)
+      assert.equal(snap.riders[locked].mode, 'fall')
+      moments.set('chase-hit', snap)
+    }
+  }
 }
 const finish = f.riders[0].finish
 console.log({
@@ -102,6 +161,9 @@ console.log({
 assert.equal(f.length, 40960)
 assert.equal(poses.length, 8)
 for (const name of [
+  'chase',
+  'chase-hit',
+  'link',
   'tunnel',
   'hazard',
   'shield',
@@ -118,7 +180,7 @@ for (const name of [
   assert(moments.has(name), 'Missing gameplay moment: ' + name)
 // Patrols can now pursue other aggressors instead of always following the player.
 assert(pursuits.size >= 2)
-assert.equal(powers.size, 8)
+assert.equal(powers.size, 9)
 assert(finish > 600 && finish < 2100)
 assert.equal(f.riders[0].mode, 'finish')
 if (!process.env.SIM_ONLY) {
@@ -230,6 +292,12 @@ if (!process.env.SIM_ONLY) {
       const title = await p.innerText('#sector')
       assert(title.startsWith('0' + (index + 1)), title)
       if (dir) await p.screenshot({ path: join(dir, 'stage-' + (index + 1) + '.jpg'), quality: 91 })
+      if (dir && index === 7) {
+        await p.keyboard.down('s')
+        await p.waitForTimeout(150)
+        await p.screenshot({ path: join(dir, 'braking.jpg'), quality: 91 })
+        await p.keyboard.up('s')
+      }
       console.log(title, frame.tick, frame.traffic.length)
     }
     await p.evaluate((frame) => window.deliver(frame), f)
@@ -243,6 +311,8 @@ if (!process.env.SIM_ONLY) {
         await p.evaluate((frame) => window.deliver(frame), snap)
         await p.waitForFunction((t) => window.raceStats.tick === t, snap.tick, { timeout: 5000 })
         await p.waitForTimeout(130)
+        if (name === 'chase') assert.match(await p.innerText('#chain'), /锁定/)
+        if (name === 'link') assert.equal(await p.innerText('#chain'), '缠斗')
         await p.screenshot({ path: join(dir, name + '.jpg'), quality: 92 })
       }
     }

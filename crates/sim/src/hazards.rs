@@ -50,20 +50,23 @@ impl World {
                 }
                 let cue = match h.power {
                     6 => {
-                        r.v *= 0.47;
+                        r.state.cooldown = 18;
+                        r.stability = (r.stability - 18.).max(0.);
+                        r.state.recover = 42;
                         r.boost = 0;
                         Cue::SpikesHit
                     }
                     7 => {
                         r.stability = (r.stability - 45.).max(0.);
-                        r.v *= 0.7;
+                        r.air = 0.05;
+                        r.vy = 4.1;
                         r.state.shove = if r.x < h.x { -4. } else { 4. };
                         Cue::NovaHit
                     }
                     _ => {
                         r.skid = if r.x < h.x { -3. } else { 3. };
                         r.risk = 0.66;
-                        r.v *= 0.8;
+                        r.state.shove = r.skid * 0.5;
                         Cue::FrostHit
                     }
                 };

@@ -33,7 +33,8 @@ pub fn encode(w: &World, ack: &[u32]) -> Vec<u8> {
             r.rank as u8,
             (r.item as u8)
                 | ((r.police as u8) << 1)
-                | ((r.back as u8) << 2)
+                // Bit 2 denotes braking while riding and reverse push when dismounted.
+                | ((if r.mode==Mode::Ride {r.braking} else {r.back}) as u8)<<2
                 | (((r.side > 0.) as u8) << 3)
                 | (r.kit << 4),
         ]);
@@ -91,6 +92,48 @@ pub fn encode(w: &World, ack: &[u32]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn flight_survives_late_snapshots_and_resolves_once() {
+        let mut w = World::new(2, 2, 42);
+        for _ in 0..90 {
+            w.step(&[]);
+        }
+        w.riders[0].s = 20.;
+        w.riders[1].s = 98.;
+        w.riders[0].power = 9;
+        w.riders[0].item = true;
+        w.step(&[]);
+        w.step(&[64, 0]);
+        for age in 0..60 {
+            let bytes = encode(&w, &[0, 0]);
+            assert!(bytes.ends_with(&[age, riot_sim::Cue::Chase as u8, 0, 1]));
+            w.step(&[]);
+        }
+        let bytes = encode(&w, &[0, 0]);
+        assert!(bytes.ends_with(&[
+            0,
+            riot_sim::Cue::ChaseHit as u8,
+            0,
+            1,
+            0,
+            riot_sim::Cue::Down as u8,
+            1,
+            0
+        ]));
+    }
+    #[test]
+    fn riding_brake_light_tracks_input_without_affecting_other_flags() {
+        let mut w = World::new(2, 2, 42);
+        let mut lights = Vec::new();
+        for mask in [1, 2, 2, 0] {
+            w.step(&[mask, 0]);
+            let bytes = encode(&w, &[1, 1]);
+            lights.push(bytes[15 + 14] & 4 != 0);
+            assert_eq!(bytes[15 + 32 + 14] & 4, 0);
+            assert!(!w.riders[0].back);
+        }
+        assert_eq!(lights, [false, true, true, false]);
+    }
     #[test]
     fn wire_length() {
         let mut w = World::new(24, 24, 42);

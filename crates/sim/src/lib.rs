@@ -3,7 +3,9 @@
 use serde::Serialize;
 
 mod ai;
+mod chase_item;
 mod contacts;
+mod duels;
 mod events;
 mod hazards;
 mod streets;
@@ -92,7 +94,7 @@ impl World {
         let count = count.clamp(1, MAX_RIDERS);
         let humans = humans.min(count);
         let lanes = [2., 6., 4., -2., 0., 4., -6., 2., 6., -4., 0., 4., 6.];
-        let items = (0..(LENGTH as usize / 216))
+        let mut items: Vec<Item> = (0..(LENGTH as usize / 216))
             .map(|id| Item {
                 id,
                 s: 125. + id as f32 * 216.,
@@ -100,6 +102,19 @@ impl World {
                 power: (id % 8 + 1) as u8,
             })
             .collect();
+        // Extra catch-up pads leave the existing eight-drop cycle and IDs intact.
+        if count > 1 {
+            let base = items.len();
+            for (i, s) in (665..LENGTH as usize).step_by(1728).enumerate() {
+                items.push(Item {
+                    id: base + i,
+                    s: s as f32,
+                    x: 4.,
+                    power: 9,
+                });
+            }
+            items.sort_by(|a, b| a.s.total_cmp(&b.s));
+        }
         // Give the solo player a pack to overtake. Rotate the online grid
         // using the match seed so joining first doesn't guarantee pole.
         let mut riders: Vec<_> = (0..count).map(Rider::new).collect();
@@ -164,7 +179,9 @@ impl World {
             }
         }
         self.tick += 1;
-        self.events.retain(|e| self.tick - e.tick < 12);
+        self.events.retain(|e| {
+            e.kind == Cue::Chase as u8 || self.tick - e.tick < if e.link() { HZ } else { 12 }
+        });
         self.move_traffic();
         for r in &mut self.riders {
             let sliding = r.skid.abs() > 0.28 || r.risk > 0.15;
@@ -180,22 +197,26 @@ impl World {
                 self.events
                     .push(Event::new(self.tick, Cue::swing(r.action), r.id, r.id));
             }
-            if r.state.used >= 2 {
+            if (2..=8).contains(&r.state.used) {
                 self.events
                     .push(Event::new(self.tick, Cue::power(r.state.used), r.id, r.id));
             }
         }
+        self.chase_items();
         self.chase();
         self.contacts(&before);
         self.obstacles(&before);
         for e in self.events.iter().rev().take_while(|e| e.tick == self.tick) {
-            if e.actor != e.target && (matches!(e.kind,4..=6 | 13 | 24..=26)) {
+            if e.actor != e.target
+                && (matches!(e.kind,4..=6 | 13 | 24..=26) || e.kind == Cue::ChaseHit as u8)
+            {
                 let r = &mut self.riders[e.actor as usize];
                 r.wanted = (r.wanted + 1).min(3);
                 r.state.last_offence = self.tick;
             }
         }
         self.crossings(&before);
+        self.duels(&masks);
         self.pickups(&before);
         for r in &mut self.riders {
             if r.mode == Mode::Fall && r.state.ticks == 0 {

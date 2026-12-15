@@ -21,7 +21,7 @@ const brass: Surface = [0xae7645, 0.24, 0.59]
 const ivory: Surface = [0xe3d9c3, 0.45, 0.08]
 const glass: Surface = [0x203344, 0.11, 0.45]
 const tail: Surface = [0xe60504, 0.23, 0.12, -1]
-const headlamp: Surface = [0xffcb7b, 0.17, 0.2, 2.85]
+const headlamp: Surface = [0xffedd4, 0.17, 0.2, -4]
 const amber: Surface = [0xd9751b, 0.31, 0.1, 0.09]
 const up = new THREE.Vector3(0, 1, 0)
 const down = new THREE.Vector3(0, -1, 0)
@@ -29,7 +29,7 @@ const tau = Math.PI * 2
 const sides = [-1, 1]
 const geometries = new Map<string, THREE.BufferGeometry>()
 
-function surfaceMaterial(color: number, lights: THREE.Vector3) {
+function surfaceMaterial(color: number, lights: THREE.Vector4) {
   const mat = new THREE.MeshStandardMaterial({ vertexColors: true })
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.roadPaint = { value: new THREE.Color(color).lerp(new THREE.Color(0x66564b), 0.17) }
@@ -42,7 +42,7 @@ function surfaceMaterial(color: number, lights: THREE.Vector3) {
         '#include <color_vertex>\n vSurface = surface; vRiotPos = position;',
       )
     shader.fragmentShader =
-      'varying vec4 vSurface; varying vec3 vRiotPos; uniform vec3 roadLights, roadPaint;\n' +
+      'varying vec4 vSurface; varying vec3 vRiotPos; uniform vec4 roadLights; uniform vec3 roadPaint;\n' +
       shader.fragmentShader
         .replace(
           '#include <color_fragment>',
@@ -69,14 +69,14 @@ function surfaceMaterial(color: number, lights: THREE.Vector3) {
           '#include <emissivemap_fragment>',
           `
         float k = vSurface.z;
-        float lightLevel = k < -2.5 ? roadLights.z : k < -1.5 ? roadLights.y : k < -.5 ? roadLights.x : k;
+        float lightLevel = k < -3.5 ? roadLights.w : k < -2.5 ? roadLights.z : k < -1.5 ? roadLights.y : k < -.5 ? roadLights.x : k;
         totalEmissiveRadiance += diffuseColor.rgb * lightLevel;`,
         )
         .replace(
           '#include <fog_fragment>',
           `#include <fog_fragment>
         #ifdef USE_FOG
-          if (k > 2.5) gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(1.,.86,.59), .7*smoothstep(35.,190.,vFogDepth));
+          if (k < -3.5) gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(1.,.86,.59), .7*smoothstep(0.,2.,roadLights.w)*smoothstep(35.,190.,vFogDepth));
         #endif`,
         )
   }
@@ -147,7 +147,14 @@ class Batch {
 
   // Join rings along a longitudinal (z) or vertical (y) profile. Each ring
   // is [station, offset on the other axis, half width, half depth/height].
-  shell(rings: Ring[], s: Surface, vertical = false, exponent = 0.78, count = this.detail ? 24 : 10) {
+  shell(
+    rings: Ring[],
+    s: Surface,
+    vertical = false,
+    exponent = 0.78,
+    count = this.detail ? 24 : 10,
+    lateral = 0,
+  ) {
     const points: number[] = [],
       index: number[] = []
     const curve = (a: number) => Math.sign(a) * Math.pow(Math.abs(a), exponent)
@@ -155,7 +162,7 @@ class Batch {
       for (let i = 0; i < count; i++) {
         const a = (i * tau) / count
         if (vertical) points.push(w * curve(Math.sin(a)), d, offset + h * curve(Math.cos(a)))
-        else points.push(w * curve(Math.cos(a)), offset + h * curve(Math.sin(a)), d)
+        else points.push(lateral + w * curve(Math.cos(a)), offset + h * curve(Math.sin(a)), d)
         const curr = row * count + i,
           next = row * count + ((i + 1) % count)
         if (row > 0) index.push(curr - count, next - count, curr, curr, next - count, next)
@@ -199,7 +206,7 @@ function model(key: string, color: number, detail: boolean, count: number, make:
     geometry = batch.build(count > 0)
     geometries.set(key, geometry)
   }
-  const lights = new THREE.Vector3(0.49, 0, 0)
+  const lights = new THREE.Vector4(0.49, 0, 0, 1)
   const mat = surfaceMaterial(color, lights)
   const bones = Array.from({ length: count }, () => new THREE.Bone())
   const mesh = count ? new THREE.SkinnedMesh(geometry, mat) : new THREE.Mesh(geometry, mat)
@@ -1181,13 +1188,228 @@ function bikeCockpit(b: Batch, body: Surface) {
   }
 }
 
-function bikeBody(b: Batch, police: boolean) {
+// Variants are assembled directly into the existing skinned mesh. A moving
+// part stays in its axle / torso space and costs no additional draw call.
+const neon = (color: number, intensity = 2.2): Surface => [color, 0.19, 0.32, intensity]
+function bikeKit(b: Batch, variant: number) {
+  const light = neon([0xff2914, 0x00fff4, 0xffad0a][variant])
+  if (variant === 0) {
+    bikeTail(b, lacquer)
+    bikeExhaust(b)
+    for (const s of sides) {
+      b.rod([s * 0.176, 0.89, 0.61], [s * 0.115, 0.877, 0.927], 0.012, light)
+      b.rod([s * 0.198, 0.26, -0.36], [s * 0.175, 0.175, 0.08], 0.012, light)
+    }
+    return
+  }
+  const long = variant === 1
+  b.shell(
+    [
+      [0.235, 0.745, 0.145, 0.055],
+      [0.44, 0.79, 0.168, 0.09],
+      [0.64, 0.792, 0.18, 0.065],
+      [0.86, 0.79, 0.146, 0.046],
+      [1.005, 0.765, 0.08, 0.018],
+    ],
+    carbon,
+    false,
+    0.55,
+  )
+  b.oval([0, 0.854, 0.475], [0.16, 0.046, 0.21], leather, 0.05)
+  // A low, continuous saddle and twin concentric induction nacelles.
+  if (long) {
+    b.shell(
+      [
+        [0.42, 0.81, 0.14, 0.014],
+        [0.59, 0.843, 0.225, 0.066],
+        [0.81, 0.834, 0.286, 0.073],
+        [1.025, 0.79, 0.205, 0.052],
+        [1.068, 0.775, 0.15, 0.031],
+      ],
+      lacquer,
+      false,
+      0.48,
+    )
+    b.box([0, 0.788, 1.062], [0.341, 0.032, 0.025], tail, 0.01)
+    b.shell(
+      [
+        [-0.94, 0.815, 0.044, 0.02],
+        [-0.78, 0.92, 0.21, 0.099],
+        [-0.56, 1.002, 0.177, 0.118],
+        [-0.464, 1.1, 0.125, 0.058],
+        [-0.446, 1.143, 0.124, 0.018],
+      ],
+      glass,
+      false,
+      0.76,
+    )
+    for (const s of sides) {
+      b.shell(
+        [
+          [0.24, 0.527, 0.03, 0.05],
+          [0.4, 0.551, 0.093, 0.144],
+          [0.648, 0.58, 0.13, 0.166],
+          [0.874, 0.62, 0.121, 0.141],
+          [1.02, 0.64, 0.107, 0.108],
+        ],
+        graphite,
+        false,
+        0.81,
+        14,
+        0.274 * s,
+      )
+      b.shell(
+        [
+          [0.32, 0.564, 0.04, 0.051],
+          [0.528, 0.658, 0.114, 0.106],
+          [0.785, 0.693, 0.129, 0.1],
+          [0.984, 0.702, 0.103, 0.06],
+          [1.04, 0.7, 0.071, 0.026],
+        ],
+        lacquer,
+        false,
+        0.66,
+        12,
+        0.274 * s,
+      )
+      b.rod([s * 0.37, 0.548, 0.48], [s * 0.396, 0.63, 0.85], 0.014, light)
+      b.rod([s * 0.274, 0.639, 0.971], [s * 0.274, 0.639, 1.048], 0.115, trim, 0.117, 16)
+      for (const rad of [0.094, 0.061])
+        b.add(
+          new THREE.TorusGeometry(rad, 0.012, 5, b.detail ? 32 : 12).translate(s * 0.274, 0.639, 1.052),
+          light,
+        )
+      b.rod([s * 0.274, 0.639, 1.048], [s * 0.274, 0.639, 1.058], 0.036, glass)
+      b.oval([s * 0.22, 0.534, -0.44], [0.094, 0.22, 0.299], lacquer, 0.47)
+      b.rod([s * 0.29, 0.392, -0.44], [s * 0.274, 0.592, -0.661], 0.014, light)
+    }
+  } else {
+    // Narrow central spine, rising split tail and swept front canards.
+    b.shell(
+      [
+        [0.34, 0.77, 0.122, 0.03],
+        [0.6, 0.854, 0.139, 0.094],
+        [0.83, 0.916, 0.078, 0.061],
+        [1.12, 0.975, 0.015, 0.016],
+      ],
+      graphite,
+      false,
+      0.62,
+      8,
+    )
+    for (const s of sides) {
+      b.rod([s * 0.09, 0.808, 0.533], [s * 0.268, 0.974, 1.04], 0.065, carbon, 0.024, 6)
+      b.rod([s * 0.08, 0.814, 0.47], [s * 0.278, 1.033, 1.155], 0.078, lacquer, 0.012, 5)
+      b.rod([s * 0.16, 0.922, 0.715], [s * 0.285, 1.048, 1.151], 0.015, light, 0.008)
+      b.rod([s * 0.09, 0.783, 0.562], [s * 0.325, 0.827, 0.956], 0.052, graphite, 0.011, 5)
+      b.rod([s * 0.172, 0.816, 0.72], [s * 0.338, 0.835, 0.977], 0.012, light)
+      b.rod([s * 0.127, 0.804, 0.89], [s * 0.244, 0.96, 1.033], 0.012, tail, 0.025)
+      b.rod([s * 0.22, 0.228, 0.012], [s * 0.246, 0.38, 0.58], 0.071, carbon, 0.088, 6)
+      b.rod([s * 0.246, 0.38, 0.58], [s * 0.246, 0.389, 0.604], 0.075, light, 0.081, 6)
+      b.rod([s * 0.246, 0.389, 0.605], [s * 0.246, 0.39, 0.61], 0.056, trim, 0.058, 6)
+      for (const h of [0.6, 0.73]) {
+        b.rod([s * 0.145, h, -0.784], [s * 0.422, h + 0.09, -0.422], 0.072, lacquer, 0.014, 4)
+        b.rod([s * 0.216, h + 0.038, -0.76], [s * 0.421, h + 0.109, -0.421], 0.012, light, 0.006)
+      }
+      b.rod([s * 0.1, 0.909, -0.755], [s * 0.229, 1.051, -0.48], 0.045, graphite, 0.008, 4)
+    }
+    for (let i = 0; i < 4; i++)
+      b.box([0, 0.83 + i * 0.032, 0.97 + i * 0.032], [0.135 - 0.017 * i, 0.012, 0.057], light)
+  }
+}
+
+function pilotKit(b: Batch, role: number) {
+  const glow = neon([0xff2821, 0xff5b17, 0x33edff, 0xb5ff36, 0xc881ff][role], 1.85)
+  b.bone = 2
+  for (const s of sides) {
+    b.rod([s * 0.124, 0.022, -0.126], [s * 0.148, 0.026, 0.025], 0.008, glow)
+    if (role === 1) {
+      // Race crest, ear guards and a split collar.
+      b.rod([s * 0.12, -0.04, 0.012], [s * 0.159, -0.04, 0.012], 0.065, graphite, 0.049, 8)
+      b.rod([s * 0.159, -0.04, 0.012], [s * 0.17, -0.04, 0.012], 0.035, glow, 0.035, 8)
+    } else if (role === 2) {
+      b.rod([s * 0.112, 0.038, -0.018], [s * 0.188, 0.23, 0.162], 0.052, graphite, 0.01, 5)
+      b.rod([s * 0.143, 0.066, 0.04], [s * 0.191, 0.229, 0.165], 0.014, glow, 0.005)
+      b.rod([s * 0.015, 0.021, 0.18], [s * 0.126, 0.033, 0.096], 0.012, glow)
+    } else if (role === 3) {
+      b.box([s * 0.135, -0.035, 0.01], [0.068, 0.149, 0.167], graphite, 0.026)
+      for (let i = 0; i < 3; i++) b.box([s * 0.169, -0.066 + i * 0.035, 0.017], [0.009, 0.015, 0.102], glow)
+    } else if (role === 4) {
+      b.rod([s * 0.113, 0.029, 0.029], [s * 0.083, 0.102, 0.322], 0.065, lacquer, 0.008, 5)
+      b.rod([s * 0.151, 0.064, 0.041], [s * 0.088, 0.118, 0.312], 0.013, glow, 0.004)
+    }
+  }
+  if (role === 1) {
+    for (let i = 0; i < 7; i++) {
+      const z = -0.121 + i * 0.05,
+        y = 0.128 - 0.072 * (z / 0.18) ** 2
+      b.rod([0, y, z], [0, y + 0.111, z + 0.074], 0.032, i % 2 ? glow : lacquer, 0.013, 5)
+    }
+  }
+  if (role === 3) b.box([0, 0.12, 0.016], [0.209, 0.117, 0.225], lacquer, 0.039)
+  if (role === 4) b.rod([0, 0.093, 0.084], [0, 0.15, 0.362], 0.1, graphite, 0.01, 6)
+  b.bone = 1
+  if (role === 0) {
+    for (const s of sides) b.rod([s * 0.112, 0.474, 0.112], [s * 0.164, 0.424, 0.093], 0.009, glow)
+    return
+  }
+  if (role === 1) {
+    b.add(
+      new THREE.TorusGeometry(0.128, 0.046, 6, 16).rotateX(1.5).translate(0, 0.54, 0),
+      [0xee3812, 0.59, 0.03],
+    )
+    for (const s of sides) {
+      b.oval([s * 0.189, 0.491, 0], [0.094, 0.078, 0.125], trim)
+      for (let i = 0; i < 3; i++)
+        b.rod([s * (0.107 + 0.033 * i), 0.497, 0.101], [s * (0.138 + 0.033 * i), 0.444, 0.114], 0.01, glow)
+    }
+  } else if (role === 2) {
+    b.box([0, 0.318, 0.139], [0.135, 0.37, 0.07], graphite, 0.03)
+    for (let i = 0; i < 7; i++) b.box([0, 0.193 + i * 0.044, 0.18], [0.048 + 0.011 * i, 0.017, 0.011], glow)
+    for (const s of sides) {
+      b.rod([s * 0.064, 0.33, 0.167], [s * 0.263, 0.538, 0.103], 0.04, trim, 0.055, 6)
+      b.rod([s * 0.062, 0.355, 0.197], [s * 0.258, 0.556, 0.145], 0.011, glow)
+    }
+  } else if (role === 3) {
+    b.box([0, 0.34, 0.122], [0.314, 0.337, 0.133], trim, 0.03)
+    for (const s of sides) {
+      b.box([s * 0.232, 0.47, 0.01], [0.179, 0.166, 0.291], graphite, 0.036)
+      b.box([s * 0.232, 0.54, 0.02], [0.166, 0.058, 0.26], lacquer, 0.023)
+      b.rod([s * 0.085, 0.178, 0.174], [s * 0.085, 0.494, 0.174], 0.058, alloy, 0.058, 8)
+      for (let i = 0; i < 4; i++) b.box([s * 0.085, 0.26 + i * 0.044, 0.233], [0.07, 0.022, 0.016], glow)
+    }
+  } else {
+    for (const s of sides) {
+      for (let i = 0; i < 3; i++) {
+        b.rod(
+          [s * 0.076, 0.424 - i * 0.059, 0.112],
+          [s * (0.341 - i * 0.052), 0.54 - i * 0.075, 0.214],
+          0.052,
+          i === 0 ? titanium : graphite,
+          0.008,
+          4,
+        )
+        b.rod(
+          [s * 0.098, 0.414 - i * 0.059, 0.158],
+          [s * (0.335 - i * 0.052), 0.541 - i * 0.075, 0.22],
+          0.008,
+          glow,
+        )
+      }
+    }
+    b.add(new THREE.TorusGeometry(0.077, 0.013, 6, 16).translate(0, 0.354, 0.159), glow)
+  }
+}
+
+function bikeBody(b: Batch, police: boolean, variant: number) {
   const body = police ? ivory : lacquer
   bikeChassis(b, body)
   bikeFairing(b, body)
-  bikeTail(b, body)
+  if (police) {
+    bikeTail(b, body)
+    bikeExhaust(b)
+  } else bikeKit(b, variant)
   bikeCockpit(b, body)
-  bikeExhaust(b)
   if (police)
     for (const s of sides) {
       b.box([s * 0.264, 0.657, 0.609], [0.186, 0.314, 0.444], trim, 0.04)
@@ -1201,6 +1423,34 @@ function bikeBody(b: Batch, police: boolean) {
   bikeWheel(b, false)
   b.bone = 2
   bikeWheel(b, true)
+  if (!police)
+    for (let i = 1; i <= 2; i++) {
+      b.bone = i
+      for (const s of sides) {
+        const x = (i === 2 ? 0.099 : 0.062) * s
+        const rings = b.detail ? 40 : 16
+        const glow = neon([0xff3618, 0x13fff2, 0xffb50f][variant], 1.55)
+        b.add(new THREE.TorusGeometry(0.219, 0.007, 4, rings).rotateY(Math.PI / 2).translate(x, 0, 0), glow)
+        if (variant === 1) {
+          b.rod([x, 0, 0], [x + s * 0.007, 0, 0], 0.199, graphite, 0.197, rings)
+          b.add(
+            new THREE.TorusGeometry(0.138, 0.011, 4, rings)
+              .rotateY(Math.PI / 2)
+              .translate(x + s * 0.011, 0, 0),
+            glow,
+          )
+        }
+        if (variant === 2)
+          for (let j = 0; j < 3; j++)
+            b.add(
+              new THREE.TorusGeometry(0.178, 0.01, 4, 9, 1.45)
+                .rotateZ((j * tau) / 3)
+                .rotateY(Math.PI / 2)
+                .translate(x, 0, 0),
+              glow,
+            )
+      }
+    }
 }
 
 // Keep the extra surface work on the near bike. Unposed coordinates are
@@ -1257,8 +1507,10 @@ function bikeFinish(material: THREE.MeshStandardMaterial) {
   }
 }
 
-export function createBike(color: number, detail: boolean, police = false): THREE.Group {
-  const bike = model('bike-' + detail + '-' + police, color, detail, 3, (b) => bikeBody(b, police))
+export function createBike(color: number, detail: boolean, police = false, variant = 0): THREE.Group {
+  const bike = model('bike-' + detail + '-' + police + '-' + variant, color, detail, 3, (b) =>
+    bikeBody(b, police, variant),
+  )
   if (detail) bikeFinish((bike.children[0] as THREE.Mesh).material as THREE.MeshStandardMaterial)
   const joints: THREE.Bone[] = bike.userData.joints
   joints[1].position.set(0, 0.317, -0.71)
@@ -1280,7 +1532,7 @@ export function animateBike(bike: THREE.Group, time: number, speed: number, brak
   joints[0].rotation.x = -0.018 * bike.userData.dive
   joints[0].position.y = -0.011 * bike.userData.dive
   const flash = (time * 3.7) % 1
-  bike.userData.lights.set(braking ? 2.35 : 0.88, flash < 0.5 ? 4 : 0.04, flash < 0.5 ? 0.04 : 4)
+  bike.userData.lights.set(braking ? 6.4 : 0.65, flash < 0.5 ? 4 : 0.04, flash < 0.5 ? 0.04 : 4, 1)
 }
 
 // Pelvis, torso, head, then six articulated pieces on either side.
@@ -1626,6 +1878,7 @@ function riderModel(b: Batch, police: boolean, role: number) {
       for (let j = 0; j < 6; j++) b.box([0, -0.098, 0.057 - 0.046 * j], [0.117, 0.008, 0.014], trim)
     }
   }
+  if (!police) pilotKit(b, role)
   b.bone = 15
   // Arcade gear is skinned to the existing bonus joint.
   if (role === 1) {
@@ -1685,6 +1938,7 @@ export function createRider(color: number, detail: boolean, police = false, slot
   if (!detail && !police)
     gridFinish((rider.children[0] as THREE.Mesh).material as THREE.MeshStandardMaterial, slot)
   rider.userData.gear = role > 0
+  rider.userData.role = role
   poseRider(rider, 'ride', '', 0, 0, 0, 0)
   return rider
 }
@@ -2005,8 +2259,9 @@ export function poseRider(
   const attacking = riding && !!action && !!side
   const kick = action === 'kick'
   const item = action === 'item'
-  const contact = kick ? 4 / 17 : item ? 4 / 19 : 2 / 12
-  const release = kick ? 9 / 17 : item ? 10 / 19 : 6 / 12
+  const role = item ? rider.userData.role : 0
+  const contact = kick ? 4 / 17 : item ? [4 / 19, 4 / 18, 2 / 12, 6 / 21, 5 / 20][role] : 2 / 12
+  const release = kick ? 9 / 17 : item ? [10 / 19, 9 / 18, 5 / 12, 11 / 21, 11 / 20][role] : 6 / 12
   const raised = attacking
     ? THREE.MathUtils.smoothstep(p, 0, contact * 0.58) * (1 - THREE.MathUtils.smoothstep(p, release, 0.98))
     : 0
@@ -2050,10 +2305,29 @@ export function poseRider(
       if (hand) {
         // Aim from the rotated shoulder and compensate for the bike's roll.
         // A bent elbow carries the glove up and back on the return stroke.
-        const elevation = (item ? 0.47 : 0.16) + s * lean * 0.37 - sweep * (item ? 0.54 : 0.18)
+        const arc =
+          role === 1
+            ? 0.16
+            : role === 2
+              ? 0.04
+              : role === 3
+                ? 0.98 - sweep * 1.14
+                : role === 4
+                  ? 0.17 + 0.26 * Math.sin(sweep * tau)
+                  : item
+                    ? 0.47 - sweep * 0.54
+                    : 0.16 - sweep * 0.18
+        const elevation = arc + s * lean * 0.37
         c.x = THREE.MathUtils.lerp(c.x, a.x + s * 0.548 * Math.cos(elevation), swing)
         c.y = THREE.MathUtils.lerp(c.y, a.y + 0.548 * Math.sin(elevation), swing) + 0.25 * (hand - swing)
-        c.z = THREE.MathUtils.lerp(c.z, a.z + 0.086 - sweep * 0.146, swing) + 0.19 * (hand - swing)
+        c.z =
+          THREE.MathUtils.lerp(
+            c.z,
+            a.z +
+              (role === 1 ? 0.3 - 0.62 * sweep : role === 4 ? -0.24 + 0.46 * sweep : 0.086 - sweep * 0.146),
+            swing,
+          ) +
+          0.19 * (hand - swing)
       }
     } else c.set(s * 0.235, 1.663, -0.048)
     chain(bones, base, 0.292, 0.269, s * (0.59 + 0.41 * hand), -0.66 + 0.55 * hand, 1)
@@ -2062,9 +2336,20 @@ export function poseRider(
     if (permanent || (hand && item)) {
       const reach = item ? swing : 0
       const rest = permanent ? 0.59 : 0.16
-      const angle = THREE.MathUtils.lerp(rest, 1.14 + 0.82 * sweep - 0.36 * s * lean, reach)
+      const tilt =
+        role === 1
+          ? 1.48
+          : role === 2
+            ? 1.52 + 0.13 * Math.sin(sweep * tau)
+            : role === 3
+              ? 0.47 + 1.6 * sweep
+              : role === 4
+                ? 1.55 - 0.28 * Math.sin(sweep * tau)
+                : 1.14 + 0.82 * sweep
+      const angle = THREE.MathUtils.lerp(rest, tilt - 0.36 * s * lean, reach)
       bones[15].position.copy(c)
-      bones[15].rotation.set(permanent ? 0.31 * (1 - reach) : 0, 0, -s * angle)
+      const twist = role === 1 ? (sweep - 0.5) * 1.76 : role === 4 ? (0.5 - sweep) * 2 : 0
+      bones[15].rotation.set(permanent ? 0.31 * (1 - reach) : 0, s * twist * reach, -s * angle)
       bones[15].scale.setScalar(permanent ? 1 : Math.min(1, hand * 1.6))
     }
 
@@ -2215,7 +2500,7 @@ function trafficBody(b: Batch, van: boolean, truck: boolean, patrol = false) {
       [lampX, lampY, f - 0.041],
       [lampX, lampY, f - 0.064],
       truck ? 0.092 : 0.068,
-      [0xffedd1, 0.12, 0.16, 4.5],
+      [0xffedd1, 0.12, 0.16, -4],
       truck ? 0.079 : 0.057,
       8,
     )
@@ -2329,7 +2614,7 @@ export function createPatrol(): THREE.Group {
 export function animatePatrol(car: THREE.Group, time: number, chasing: boolean): void {
   const redOn = (time * (chasing ? 2.4 : 0.86)) % 1 < 0.5
   const intensity = chasing ? 5.2 : 1.5
-  car.userData.lights.set(0.95, redOn ? intensity : 0.02, redOn ? 0.02 : intensity)
+  car.userData.lights.set(0.95, redOn ? intensity : 0.02, redOn ? 0.02 : intensity, 1)
 }
 
 export function pedestrian(color: number) {
@@ -2398,4 +2683,52 @@ export function poseStopped(rider: THREE.Group, time: number) {
     chain(bones, base, 0.292, 0.269, sign, -0.38, 0.17)
     bones[base + 2].rotation.set(-1.25 * lift, sign * 0.18, sign * 1.12 * lift)
   }
+}
+
+// A single rigid silhouette per distant chassis. Only the paint regions use
+// instance color. Wheels, visor, rear light and boots keep their own colors.
+export function distantGrid(variant: number) {
+  const b = new Batch(false)
+  for (const z of [-0.68, 0.68]) {
+    b.rod([-0.112, 0.318, z], [0.112, 0.318, z], 0.318, rubber, 0.318, 10)
+    b.rod([-0.12, 0.318, z], [0.12, 0.318, z], 0.187, alloy, 0.187, 8)
+  }
+  b.shell(
+    [
+      [-0.94, 0.66, 0.14, 0.14],
+      [-0.54, 0.71, 0.39, 0.32],
+      [0.21, 0.6, 0.31, 0.32],
+      [0.75, 0.8, 0.235, 0.114],
+      [0.98, 0.86, 0.14, 0.064],
+    ],
+    paint,
+  )
+  b.oval([0, 0.9, -0.6], [0.28, 0.21, 0.23], glass)
+  b.box([0, 0.86, 0.98], [0.28, 0.08, 0.065], [0xff3012, 0.5, 0.1])
+  b.oval([0, 1.1, -0.058], [0.29, 0.38, 0.21], jacket, -0.66)
+  b.oval([0, 1.485, -0.35], [0.18, 0.202, 0.215], paint)
+  b.oval([0, 1.5, -0.475], [0.182, 0.125, 0.128], glass)
+  for (const s of sides) {
+    b.rod([s * 0.24, 0.915, 0.12], [s * 0.346, 0.663, -0.129], 0.127, leather, 0.087)
+    b.rod([s * 0.346, 0.663, -0.129], [s * 0.34, 0.407, 0.19], 0.087, trim)
+    b.rod([s * 0.226, 1.31, -0.24], [s * 0.376, 0.97, -0.46], 0.098, jacket, 0.064)
+    if (variant === 1) b.oval([s * 0.262, 0.72, 0.554], [0.143, 0.162, 0.526], paint)
+    if (variant === 2) b.rod([s * 0.276, 0.715, 0.46], [s * 0.51, 1.015, 1.14], 0.11, paint, 0.045, 4)
+  }
+  const geo = b.build(false)
+  const mat = new THREE.MeshLambertMaterial({ vertexColors: true })
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader =
+      'attribute vec4 surface;\n' +
+      shader.vertexShader.replace(
+        '#include <color_vertex>',
+        'vColor=color*mix(vec3(1.),instanceColor,surface.w);',
+      )
+  }
+  const group = new THREE.InstancedMesh(geo, mat, 32)
+  group.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
+  group.setColorAt(0, new THREE.Color())
+  group.frustumCulled = false
+  group.count = 0
+  return group
 }

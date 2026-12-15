@@ -59,29 +59,29 @@ struct Lane {
 const LANES: [Lane; 4] = [
     Lane {
         x: 2.,
-        first: 10.,
+        first: 14.,
         added: 0.,
         initial_speed: 19.,
         phase: 0.58,
     },
     Lane {
         x: 6.,
-        first: 12.,
+        first: 16.,
         added: 0.,
         initial_speed: 15.,
         phase: 0.43,
     },
     Lane {
         x: -2.,
-        first: 12.,
-        added: 3.,
+        first: 16.,
+        added: 4.,
         initial_speed: -32.,
         phase: 0.78,
     },
     Lane {
         x: -6.,
-        first: 12.,
-        added: 3.,
+        first: 16.,
+        added: 4.,
         initial_speed: -36.,
         phase: 0.52,
     },
@@ -552,8 +552,8 @@ mod tests {
             }
             println!("{seconds}s: oncoming {oncoming:?}, outbound {outbound:?}");
             assert!(oncoming.windows(2).all(|pair| pair[1] > pair[0]));
-            assert!(oncoming[7] >= 64);
-            assert!(outbound.iter().all(|n| (20..=24).contains(n)));
+            assert!(oncoming[0] >= 30 && oncoming[7] >= 86);
+            assert!(outbound.iter().all(|n| (28..=32).contains(n)));
         }
     }
 
@@ -593,7 +593,7 @@ mod tests {
                 assert!(nearby(&world.traffic, LENGTH - 650., 480.).len() >= 12);
             }
         }
-        assert!(peak < 68, "active set unexpectedly large: {peak}");
+        assert!(peak < 90, "active set unexpectedly large: {peak}");
     }
 
     #[test]
@@ -640,7 +640,7 @@ mod tests {
     // Drive a normal solo bike at the limiter. Each response is made with
     // player inputs, including the two cases that use a held pickup.
     fn evade(power: u8, dodge: bool) -> (World, Vec<Event>) {
-        let mut w = World::new(1, 1, 7);
+        let mut w = World::new(1, 1, 11);
         let r = &mut w.riders[0];
         r.s = 921.;
         r.x = 0.;

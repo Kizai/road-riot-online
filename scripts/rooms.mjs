@@ -62,7 +62,7 @@ function observe(p, bytes) {
   assert.equal(bytes[0], 4)
   assert.equal(bytes[1], players)
   const tick = bytes.readUInt32LE(3)
-  assert(tick > p.tick && tick % 2 === 0, '二进制快照 tick 倒退或重复')
+  assert(tick > p.tick, '二进制快照 tick 倒退或重复')
   let offset = 15
   for (let i = 0; i < players; i++) {
     const ack = bytes.readUInt32LE(offset + 19) - base(p.room, i)
@@ -76,7 +76,7 @@ function observe(p, bytes) {
   )
   if (p.tick) {
     p.gaps.push(now - p.last)
-    p.skipped += (tick - p.tick) / 2 - 1
+    p.skipped += tick - p.tick - 1
   } else {
     p.first = now
     p.initial = tick
@@ -156,7 +156,7 @@ function report(label, group) {
     '权威步频偏离 30 Hz 超过 5%',
   )
   assert(
-    group.every((p) => p.acks[p.seat] > p.firstAck && p.gaps.length >= 13 * seconds),
+    group.every((p) => p.acks[p.seat] > p.firstAck && p.gaps.length >= 27 * seconds),
     '输入未确认或快照接收速率过低',
   )
 }

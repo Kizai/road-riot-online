@@ -88,11 +88,15 @@ function snapshot(peer, bytes) {
   }
   cursor += bytes.readUInt16LE(9) * 11
   for (let i = 0; i < bytes.readUInt16LE(11); i++, cursor += 10) {
-    assert([100, 200, 300, 400, 500, 600, 700, 800].includes(bytes.readInt16LE(cursor + 8)))
+    assert([100, 200, 300, 400, 500, 600, 700, 800, 900].includes(bytes.readInt16LE(cursor + 8)))
   }
   assert.equal(bytes.length, cursor + bytes.readUInt16LE(13) * 4)
   for (; cursor < bytes.length; cursor += 4) {
-    assert(bytes[cursor] < 12 && bytes[cursor + 2] < count && bytes[cursor + 3] < count)
+    assert(
+      bytes[cursor] < (bytes[cursor + 1] === 32 ? 60 : [28, 29, 31].includes(bytes[cursor + 1]) ? 30 : 12) &&
+        bytes[cursor + 2] < count &&
+        bytes[cursor + 3] < count,
+    )
     if (bytes[cursor + 1] === 2) peer.kick = true
     if (bytes[cursor + 1] === 5) peer.hit = true
   }

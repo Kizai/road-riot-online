@@ -1,4 +1,5 @@
 import './style.css'
+import { NetPlay } from './netplay'
 import { FramePacer, MAX_FPS } from './pacing'
 import { tunnelDepth } from './tunnel'
 import { leaderboard } from './leaderboard'
@@ -9,7 +10,17 @@ import { GameSound } from './sound'
 import { climates, hazards, seasonAt, surfaceAt, patchAt } from './surface'
 import { updateGauges } from './cluster'
 import { STAGES, STAGE_LENGTH, sectionAt, routeCode, useRoute, powers, courseTitle, courseKm } from './course'
-import { ACTION_MASK, UTILITY, Cue, engine, unpack, type Frame, type Engine } from './state'
+import {
+  aheadOf,
+  flightTicks,
+  ACTION_MASK,
+  UTILITY,
+  Cue,
+  engine,
+  unpack,
+  type Frame,
+  type Engine,
+} from './state'
 import { click, el, formatTime, hide, panel, setupAccount, signIn, text } from './account'
 
 type Race = 'solo' | 'quick' | 'private' | 'riot'
@@ -60,7 +71,9 @@ function performanceNote() {
   const { width, height } = view.stats()
   return `<small id="perf">最近 ${sample.length} 帧　${Math.round(1000 / avg)} FPS　最长 ${Math.round(sample.at(-1)!)} ms　${width} × ${height}</small>`
 }
-let pending: { seq: number; mask: number }[] = []
+let net = new NetPlay()
+let lastSent = -Infinity
+let delayedInput: number | undefined
 let onlineSince = 0,
   runId = 0,
   ready = false
@@ -142,7 +155,7 @@ function sendInput() {
   }
   mask = next
   if (race === 'solo') worker.postMessage({ mask })
-  else if (edge) flushNetworkInput(true)
+  else flushNetworkInput(true)
 }
 function clearInput() {
   windup = null
@@ -162,7 +175,10 @@ function reset() {
   if (old?.readyState === WebSocket.OPEN && (state !== 'end' || stoppedAt !== null)) old.send('leave')
   stoppedAt = null
   old?.close()
-  pending = []
+  clearTimeout(delayedInput)
+  delayedInput = undefined
+  lastSent = -Infinity
+  net = new NetPlay()
   seq = 0
   paused = false
   inputUntil = 0
@@ -172,6 +188,7 @@ function reset() {
   history.length = 0
   anchor = renderTick = 0
   presented = 0
+  hudAt = -Infinity
   seat = 0
   room = ''
   onlineSince = 0
@@ -210,7 +227,12 @@ function display(frame: Frame) {
   // whenever a worker message or network packet arrives.
   const time = performance.now()
   const sample = frame.tick - time * 0.03
-  if (!current || frame.tick <= current.tick || Math.abs(sample - anchor) > 6) {
+  if (race !== 'solo') {
+    if (net.receive(frame.tick, frame.riders[seat], time)) {
+      history.length = 0
+      renderTick = frame.tick
+    }
+  } else if (!current || frame.tick <= current.tick || Math.abs(sample - anchor) > 6) {
     history.length = 0
     anchor = sample
     renderTick = frame.tick
@@ -218,7 +240,7 @@ function display(frame: Frame) {
     anchor += Math.max(-0.05, Math.min(0.05, (sample - anchor) * 0.08))
   }
   history.push(frame)
-  if (history.length > 6) history.shift()
+  if (history.length > 10) history.shift()
   current = frame
   const p = frame.riders[seat]
   if (p.mode === 'busted' || (race === 'solo' && (p.finish || frame.done)))
@@ -410,7 +432,10 @@ function connect() {
   if (room) url.searchParams.set('room', room)
   const ws = (socket = new WebSocket(url))
   ws.binaryType = 'arraybuffer'
-  pending = []
+  clearTimeout(delayedInput)
+  delayedInput = undefined
+  lastSent = -Infinity
+  net = new NetPlay()
   seq = 0
   ws.onmessage = ({ data }) => {
     if (ws !== socket || stoppedAt !== null) return
@@ -422,20 +447,10 @@ function connect() {
         fail('比赛数据或版本不兼容，请刷新后重新入场')
         return
       }
-      const p = frame.riders[seat]
-      pending = pending.filter((a) => a.seq > (p.ack || 0))
-      if (p.mode === 'ride' && pending.length) {
-        sim.predict_reset(p.s, p.x, p.v, p.lean, p.boost, p.skid, p.risk, p.air, p.vy)
-        for (const cmd of pending) sim.predict_step(cmd.mask)
-        const ptr = sim.predict_ptr()
-        const predicted = new Float32Array(sim.memory.buffer, ptr, 4)
-        p.s = p.rs = predicted[0]
-        p.x = p.rx = predicted[1]
-        p.v = p.rv = predicted[2]
-        p.lean = predicted[3]
-      }
+      if (current && frame.tick <= current.tick) return
       onlineSince = performance.now()
       display(frame)
+      if (!seq) flushNetworkInput()
     } else {
       const message = JSON.parse(data)
       if (message.error) {
@@ -471,21 +486,33 @@ function flushNetworkInput(immediate = false) {
     state !== 'play' ||
     race === 'solo' ||
     socket?.readyState !== WebSocket.OPEN ||
-    socket.bufferedAmount > 2048
+    socket.bufferedAmount > 36
   )
     return
+  // Send each control transition promptly. Coalesce rapid key chords and
+  // keep periodic refreshes below the server's per-connection message limit.
+  const now = performance.now()
+  const wait = 14 - (now - lastSent)
+  if (wait > 0) {
+    if (immediate && delayedInput === undefined)
+      delayedInput = window.setTimeout(() => {
+        delayedInput = undefined
+        flushNetworkInput(true)
+      }, Math.ceil(wait))
+    return
+  }
+  clearTimeout(delayedInput)
+  delayedInput = undefined
   const data = new DataView(new ArrayBuffer(6)),
     m = mask | buffered
   buffered = 0
   data.setUint32(0, ++seq, true)
   data.setUint16(4, m, true)
   socket.send(data)
-  // An extra combat packet between samples doesn't advance the 30 Hz clock.
-  if (immediate) return
-  pending.push({ seq, mask: m })
-  if (pending.length > 6) pending.shift()
+  lastSent = now
+  net.sentInput(seq, m, now)
 }
-setInterval(flushNetworkInput, 1000 / 30)
+setInterval(() => flushNetworkInput(), 1000 / 30)
 function multiplayer() {
   panel(
     '在线竞速',
@@ -511,7 +538,7 @@ function help(returnTo: () => void = hide) {
     <div class="line">静音 / 恢复声音 <span><kbd>M</kbd></span></div>
     <p>首页可选择 1–8 段路线。村镇与街区会有行人横穿，请提前减速。登录后可用完赛积分解锁车手和车辆。</p>
     <p>全程 ${courseKm}，途经 ${STAGES.join('、')}。双黄线左侧的迎面车流会逐段增多。</p>
-    <p>起步保护 3 秒。J / K 默认朝近处对手出手，按住 A / D 可指定方向。Q / E、Z / C 可直行交锋。上一招结束前可提前 0.3 秒输入下一招。专属装备按 L 反复使用，摔车保留。蓝色护盾、橙色加速、绿色平衡恢复和紫色脉冲按 U 使用。基础车手按 L 使用拾取的道具，还能拾取金色狼牙棒。护盾持续 6 秒，可连续格挡交锋、撞车与路障。加速需配合油门。倒刺带、星爆弹和冰霜场在车后保留 8 秒，分别减速、冲击和打滑。命中对手会提高通缉等级，被巡警近距离控制 3 秒会遭拘留。</p>
+    <p>起步保护 3 秒。J / K 默认朝近处对手出手，按住 A / D 可指定方向。Q / E、Z / C 可直行交锋。上一招结束前可提前 0.3 秒输入下一招。并排高速命中会进入缠斗，持续给油能跟住对手，1 秒内接招可连击，第三击打破平衡。对手可反击抢回主动权，或刹车、拉开距离脱离。专属装备按 L 反复使用，摔车保留。蓝色护盾、橙色加速、绿色平衡恢复和紫色脉冲按 U 使用。基础车手按 L 使用拾取的道具，还能拾取金色狼牙棒。护盾持续 6 秒，可连续格挡交锋、撞车与路障。加速需配合油门。倒刺带、星爆弹和冰霜场在车后保留 8 秒，分别中断加速并短暂封锁补给、震飞附近车手和引发横滑。粉色追击弹锁定前一名，2 秒后命中会使对方摔车。护盾可格挡，超车后追击失效。领跑时可用其他补给替换追击弹。命中对手会提高通缉等级，被巡警近距离控制 3 秒会遭拘留。</p>
     <p>春雨积水、秋天湿叶和冬天冰面会打滑。提前减速，经过时收油回正，避免急刹。警车并行时会挤向你的车道，及时换线。停在警车旁超过 6 秒会被截停。</p>
     <p>摔倒后用 WASD 跑回车旁，Shift 加速跑。按住 E 扶正，再按 W 推车起步。触屏用油门、刹车控制前进和后退。</p>
     <button id="got" class="hot">知道了</button>`,
@@ -537,6 +564,7 @@ function menu() {
       worker.postMessage({ paused: false })
     }
   }
+  const link = net.stats()
   panel(
     race === 'solo' ? '比赛暂停' : '比赛仍在进行',
     `
@@ -547,6 +575,7 @@ function menu() {
     <label class="line">渲染画质<select id="race-quality">${quality.innerHTML}</select></label>
     <small>帧率跟随屏幕刷新率，最高 ${MAX_FPS} FPS</small>
     ${performanceNote()}
+    ${race === 'solo' ? '' : `<small id="network-stats">输入确认 ${link.ackMs || '–'} ms　快照抖动 ${link.jitterMs} ms　插值缓冲 ${link.bufferMs} ms</small>`}
     ${race === 'solo' ? '<button id="again" class="dark">重新开跑</button>' : ''}
     <button id="exit" class="dark">返回主菜单</button>`,
     resume,
@@ -705,8 +734,75 @@ function showCourse(f: Frame) {
   const gear = tool(p.kit)
   const power = powers[p.power]
   text('item', gear ? gear + ' · L' : '')
-  text('pickup', p.power ? power.icon + ' ' + power.name + (gear ? ' · U' : ' · L') : '')
+  const rival = p.power === 9 ? aheadOf(f, p) : undefined
+  text(
+    'pickup',
+    p.power === 9
+      ? rival
+        ? '➤ 追击第 ' + rival.rank + ' 名 · ' + (gear ? 'U' : 'L')
+        : '➤ 暂无目标 · 可换补给'
+      : p.power
+        ? power.icon + ' ' + power.name + (gear ? ' · U' : ' · L')
+        : '',
+  )
   if (p.power) el('pickup').style.color = '#' + power.color.toString(16).padStart(6, '0')
+  let link
+  for (let i = f.events.length - 1; i >= 0; i--) {
+    const e = f.events[i]
+    if (e.kind >= Cue.Duel && e.kind <= Cue.Counter && (e.actor === seat || e.target === seat)) {
+      link = e
+      break
+    }
+  }
+  const duel = el('exchange')
+  const chase =
+    f.events.find((e) => e.kind === Cue.Chase && e.target === seat) ??
+    f.events.find((e) => e.kind === Cue.Chase && e.actor === seat)
+  duel.hidden = (!link && !chase) || p.mode !== 'ride'
+  if (chase) {
+    const incoming = chase.target === seat
+    const remaining = Math.max(0, flightTicks - f.tick + chase.tick)
+    const target = f.riders[chase.target]
+    duel.classList.toggle('defending', incoming)
+    text(
+      'chain',
+      incoming
+        ? '追击弹来袭'
+        : '锁定 #' + target.rank + ' · ' + Math.round(Math.max(0, target.s - p.s)) + ' m',
+    )
+    text(
+      'response',
+      (incoming
+        ? p.shield > remaining
+          ? '护盾防御'
+          : p.power === 2
+            ? '按 ' + (gear ? 'U' : 'L') + ' 开盾'
+            : '即将命中'
+        : '追击中') +
+        '  ' +
+        (remaining / 30).toFixed(1) +
+        ' s',
+    )
+    duel.style.setProperty('--window', String(remaining / flightTicks))
+  } else if (link) {
+    const mine = link.actor === seat
+    duel.classList.toggle('defending', !mine)
+    text(
+      'chain',
+      link.kind === Cue.Finisher
+        ? '终结'
+        : link.kind === Cue.Counter
+          ? '反击'
+          : link.kind === Cue.Double
+            ? '连击 ×2'
+            : '缠斗',
+    )
+    text('response', link.kind === Cue.Finisher ? 'BREAK' : mine ? '继续出招' : '反击 / 刹车脱离')
+    duel.style.setProperty(
+      '--window',
+      String(Math.max(0, 1 - (f.tick - link.tick) / (link.kind === Cue.Finisher ? 12 : 30))),
+    )
+  }
   if (f.tick > feedbackTick) {
     let msg = '',
       down = false
@@ -714,10 +810,13 @@ function showCourse(f: Frame) {
       if (e.tick <= feedbackTick || (seat !== e.actor && seat !== e.target)) continue
       if (e.kind === Cue.Down && e.actor !== seat) {
         down = true
-        msg = '击倒对手'
+        msg = msg === '追击命中' ? '追击命中 · 击倒对手' : '击倒对手'
       }
       if (down) continue
-      if (e.kind === Cue.PoliceHit) msg = '警车碰撞'
+      if (e.kind === Cue.ChaseHit) msg = e.actor === seat ? '追击命中' : '被追击弹击中'
+      else if (e.kind === Cue.ChaseLost && e.actor === seat)
+        msg = f.riders[e.target].shield ? '对手护盾格挡' : '追击解除'
+      else if (e.kind === Cue.PoliceHit) msg = '警车碰撞'
       else if (e.kind === Cue.Bump && f.walkers.some((w) => w.down > 96 && Math.abs(w.s - p.s) < 14))
         msg = '碰到行人 · 减速'
       else if (e.kind === Cue.Escape) msg = '摆脱追击'
@@ -730,7 +829,12 @@ function showCourse(f: Frame) {
       else if (e.kind >= Cue.Spikes && e.kind <= Cue.Frost)
         msg = '已布设 ' + powers[e.kind - Cue.Spikes + 6].name
       else if (e.kind >= Cue.SpikesHit && e.kind <= Cue.FrostHit)
-        msg = powers[e.kind - Cue.SpikesHit + 6].name + (e.actor === seat ? ' · 命中' : ' · 受到影响')
+        msg =
+          (e.actor === seat ? '命中 · ' : '') + ['倒刺断能', '星爆腾空', '冰面横滑'][e.kind - Cue.SpikesHit]
+      else if (e.kind === Cue.ItemHit && f.riders[e.actor].kit >= 3)
+        msg =
+          (e.actor === seat ? '' : '受到') +
+          ['', '烈焰横扫', '电弧断能', '破甲重击', '引力牵引'][Math.floor(f.riders[e.actor].kit / 3)]
       else if (e.kind === Cue.Pickup && p.power) msg = '拾取 ' + power.name
       else if ([Cue.PunchHit, Cue.KickHit, Cue.ItemHit, Cue.PulseHit].includes(e.kind))
         msg = e.actor === seat ? '命中' : '受到冲击'
@@ -769,7 +873,9 @@ function renderHud(f: Frame) {
         ? p.phase < 0.75
           ? f.events.some((e) => e.actor === seat && e.kind === Cue.SlideOut)
             ? '打滑摔车'
-            : '摔车！'
+            : f.events.some((e) => e.kind === Cue.ChaseHit && e.target === seat)
+              ? '追击弹命中'
+              : '摔车！'
           : '正在起身'
         : p.mode === 'lift'
           ? '保持按住 E　' + Math.floor(p.phase * 100) + '%'
@@ -788,20 +894,40 @@ function renderHud(f: Frame) {
                   : p.v < 1 && f.tick < 320
                     ? '按 W 加速　A / D 转向'
                     : ''
-  text('hint', race === 'solo' && f.tick === 0 ? '按 W 立即发车' : hint)
+  const target = aheadOf(f, p)
+  const full =
+    p.mode === 'ride' &&
+    p.item &&
+    (p.power !== 9 || target) &&
+    f.items.some(
+      (it) =>
+        it.s > p.s &&
+        it.s - p.s < Math.max(22, p.v * 1.15) &&
+        Math.abs(it.x - p.x) < 2.4 &&
+        (it.power !== 9 || target) &&
+        (it.power !== 1 || p.kit < 3),
+    )
+  const pickupHint = full
+    ? '补给槽已满 · 先用 ' + (p.kit >= 3 ? 'U' : 'L') + ' 释放' + powers[p.power].name
+    : ''
+  text('hint', race === 'solo' && f.tick === 0 ? '按 W 立即发车' : hint || pickupHint)
 }
-function interpolate(a: Frame, b: Frame, t: number) {
+function interpolate(a: Frame, b: Frame, t: number, projection?: ReturnType<NetPlay['project']>) {
+  const lead = projection?.seconds ?? 0
   const lerp = (x: number, y: number) => x + (y - x) * t
   return {
     ...b,
     riders: b.riders.map((p, i) => {
+      if (projection && i === seat) return projection.rider
       const q = a.riders[i]
       if (!q || q.mode !== p.mode) return p
+      const v = lerp(q.v, p.v)
+      const travel = p.mode === 'ride' ? v * lead : 0
       return {
         ...p,
-        s: lerp(q.s, p.s),
+        s: lerp(q.s, p.s) + travel,
         x: lerp(q.x, p.x),
-        rs: lerp(q.rs, p.rs),
+        rs: lerp(q.rs, p.rs) + travel,
         rx: lerp(q.rx, p.rx),
         lean: lerp(q.lean, p.lean),
         air: lerp(q.air, p.air),
@@ -809,7 +935,7 @@ function interpolate(a: Frame, b: Frame, t: number) {
         skid: lerp(q.skid, p.skid),
         risk: lerp(q.risk, p.risk),
         phase: q.action === p.action && p.phase >= q.phase ? lerp(q.phase, p.phase) : p.phase,
-        v: lerp(q.v, p.v),
+        v,
         rv: lerp(q.rv, p.rv),
       }
     }),
@@ -819,7 +945,7 @@ function interpolate(a: Frame, b: Frame, t: number) {
     }),
     traffic: b.traffic.map((v, i) => {
       const q = a.traffic[i]?.id === v.id ? a.traffic[i] : a.traffic.find((o) => o.id === v.id)
-      return q && Math.abs(q.s - v.s) < 15 ? { ...v, s: lerp(q.s, v.s), x: lerp(q.x, v.x) } : v
+      return q && Math.abs(q.s - v.s) < 15 ? { ...v, s: lerp(q.s, v.s) + v.v * lead, x: lerp(q.x, v.x) } : v
     }),
   }
 }
@@ -827,6 +953,7 @@ let view: ReturnType<typeof createScene>
 let last = performance.now()
 let gameTime = 0
 let lastRaceFrame = 0
+let hudAt = -Infinity
 const pacing = new FramePacer()
 document.addEventListener('visibilitychange', () => {
   pacing.reset()
@@ -845,16 +972,29 @@ function loop(now: number) {
   last = now
   if (!paused && state !== 'end') gameTime += dt
   let f = current
-  if (current && history.length > 1 && state !== 'end') {
+  if (current && history.length && state !== 'end' && (history.length > 1 || race !== 'solo')) {
     if (!paused)
-      renderTick = Math.max(
-        renderTick,
-        Math.min(current.tick, now * 0.03 + anchor - (race === 'solo' ? 1.25 : 2.55)),
-      )
+      renderTick =
+        race === 'solo'
+          ? Math.max(renderTick, Math.min(current.tick, now * 0.03 + anchor - 1.25))
+          : net.playback(now, renderTick)
     while (history.length > 2 && history[1].tick <= renderTick) history.shift()
-    const [a, b] = history
-    const fraction = Math.min(1, Math.max(0, (renderTick - a.tick) / (b.tick - a.tick)))
-    f = interpolate(a, b, fraction)
+    const [a, b = a] = history
+    const fraction = b === a ? 1 : Math.min(1, Math.max(0, (renderTick - a.tick) / (b.tick - a.tick)))
+    const me = current.riders[seat]
+    const local = race === 'solo' ? undefined : net.project(sim, me, now, mask, renderTick)
+    f = interpolate(a, b, fraction, local)
+    if (race !== 'solo') {
+      // A delayed frame must never restore an already used pickup or
+      // display a riding pose after the authoritative crash arrived.
+      if (f.riders[seat].mode !== me.mode) f = current
+      else {
+        f.items = current.items
+        f.hazards = current.hazards
+        f.events = current.events
+        f.tick = current.tick
+      }
+    }
   }
   let visual = f
   if (f && current && windup) {
@@ -887,7 +1027,11 @@ function loop(now: number) {
   )
   synth.update(state)
   if (f && state === 'play') {
-    renderHud(f)
+    // DOM work (gauges, status labels, warnings) need not run 240 times/s.
+    if (now - hudAt >= 1000 / 60 - 0.3) {
+      renderHud(f)
+      hudAt = now
+    }
     synth.play(f, seat, mask)
   }
   if (debug)
@@ -896,6 +1040,7 @@ function loop(now: number) {
         ...view.stats(),
         state,
         renderTick,
+        network: race === 'solo' ? undefined : net.stats(),
         tick: f?.tick,
         player: f?.riders[seat],
         players: f?.riders.length,
