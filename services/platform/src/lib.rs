@@ -1,7 +1,7 @@
 //! Accounts and authoritative race results. Clients may only read their own history.
 mod accounts;
 mod garage;
-mod google;
+mod origin;
 mod session;
 
 use axum::{
@@ -23,10 +23,8 @@ use tokio::sync::Semaphore;
 pub struct Platform {
     db: PgPool,
     redis: ConnectionManager,
-    origins: Vec<HeaderValue>,
+    origins: origin::Origins,
     replay: Arc<Semaphore>,
-    secure: bool,
-    google: Option<Arc<google::Google>>,
     hashing: Arc<Semaphore>,
 }
 
@@ -74,41 +72,18 @@ impl From<(String, String, String)> for User {
     }
 }
 
-fn allowed_origins(mut origin: reqwest::Url) -> anyhow::Result<Vec<HeaderValue>> {
-    let mut values = vec![origin.origin().ascii_serialization().parse()?];
-    let other = match origin.host_str() {
-        Some("localhost") => "127.0.0.1",
-        Some("127.0.0.1") => "localhost",
-        _ => return Ok(values),
-    };
-    origin.set_host(Some(other))?;
-    values.push(origin.origin().ascii_serialization().parse()?);
-    Ok(values)
-}
 impl Platform {
     pub fn accepts(&self, headers: &HeaderMap) -> bool {
-        headers
-            .get(header::ORIGIN)
-            .is_some_and(|o| self.origins.contains(o))
+        self.origins.accepts(headers)
     }
 
     pub async fn connect() -> anyhow::Result<Self> {
-        let origin = reqwest::Url::parse(&env::var("APP_ORIGIN")?)?;
-        anyhow::ensure!(
-            matches!(origin.scheme(), "http" | "https")
-                && origin.host().is_some()
-                && origin.path() == "/"
-                && origin.query().is_none()
-                && origin.fragment().is_none()
-                && origin.username().is_empty()
-                && origin.password().is_none(),
-            "APP_ORIGIN 必须是完整的前端源地址，例如 http://localhost:5173"
-        );
-        let google = env::var("GOOGLE_CLIENT_ID")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .map(|id| google::Google::new(id.trim().to_owned()).map(Arc::new))
-            .transpose()?;
+        let setting = match env::var("APP_ORIGIN") {
+            Ok(value) => value,
+            Err(env::VarError::NotPresent) => String::new(),
+            Err(err) => return Err(err.into()),
+        };
+        let origins = origin::Origins::new(&setting)?;
         let client = redis::Client::open(env::var("REDIS_URL")?)?;
         let config = ConnectionManagerConfig::new()
             .set_connection_timeout(Duration::from_secs(3))
@@ -128,10 +103,8 @@ impl Platform {
         Ok(Self {
             db,
             redis,
-            google,
-            origins: allowed_origins(origin.clone())?,
+            origins,
             replay: Arc::new(Semaphore::new(2)),
-            secure: origin.scheme() == "https",
             hashing: Arc::new(Semaphore::new(4)),
         })
     }
@@ -140,7 +113,6 @@ impl Platform {
         Router::new()
             .route("/api/auth/register", post(accounts::register))
             .route("/api/auth/login", post(accounts::login))
-            .route("/api/auth/google", post(google::login))
             .route("/api/auth/logout", post(session::logout))
             .route("/api/auth/me", get(session::me))
             .route("/api/garage", get(garage::view).post(garage::purchase))
@@ -214,7 +186,7 @@ impl Platform {
 
 async fn protect(State(platform): State<Platform>, req: Request, next: Next) -> Api<Response> {
     if req.method() == Method::POST {
-        // No cross-origin POSTs, including login CSRF. Do not trust proxy-supplied Host/XFF.
+        // Apply the same policy to login, registration and authenticated writes.
         if !platform.accepts(req.headers()) {
             return Err(Error(StatusCode::FORBIDDEN, "请求来源不匹配"));
         }

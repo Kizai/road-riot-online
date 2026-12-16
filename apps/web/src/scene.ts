@@ -352,6 +352,7 @@ export function createScene(canvas: HTMLCanvasElement, quality: string) {
     depthWrite: false,
     toneMapped: false,
   })
+  const touchDisplay = matchMedia('(any-pointer: coarse)')
   let scale = 1,
     width = 0,
     h = 0,
@@ -629,7 +630,9 @@ export function createScene(canvas: HTMLCanvasElement, quality: string) {
       footView = snap ? Number(onFoot) : T.MathUtils.damp(footView, Number(onFoot), 10, dt)
       const offset = T.MathUtils.lerp(5.9 + speed * 1.05, 4.62, footView) - 1.08 * pickupZoom
       const high = T.MathUtils.lerp(2.49 + speed * 0.58 + p.air * 0.35, 2.39, footView) - 0.46 * pickupZoom
-      cam.clearViewOffset()
+      // Leave space below the wheels for both thumbs on short portrait screens.
+      if (narrow && touchDisplay.matches) cam.setViewOffset(width, h, 0, Math.min(70, h * 0.11), width, h)
+      else cam.clearViewOffset()
       cam.fov = T.MathUtils.lerp((narrow ? 69 : 53) + speed * 7, narrow ? 63 : 53, footView)
       if (p.boost) cam.fov += 5 * Math.min(1, p.boost / 16, (135 - p.boost) / 9)
       cam.updateProjectionMatrix()

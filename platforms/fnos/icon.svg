@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="asphalt" x2="0.3" y2="1">
+      <stop stop-color="#384253"/><stop offset=".5" stop-color="#171d27"/><stop offset="1" stop-color="#080c13"/>
+    </linearGradient>
+    <linearGradient id="ember" x2="0.25" y2="1">
+      <stop stop-color="#ffbd42"/><stop offset=".45" stop-color="#ff6826"/><stop offset="1" stop-color="#ff321d"/>
+    </linearGradient>
+  </defs>
+  <rect x="7" y="9" width="242" height="240" rx="57" fill="#080b11"/>
+  <rect x="8" y="6" width="240" height="238" rx="56" fill="url(#asphalt)" stroke="#465161" stroke-width="2"/>
+  <path d="M9 75 247 33V75L9 145Z" fill="#fff" opacity=".025"/>
+  <g transform="translate(34 58) scale(4)">
+    <path fill="#000" opacity=".37" transform="translate(0 1.25)" d="M12 1h9L9 33H0zm13 0h9L22 33h-9zm13 0h9L35 33h-9z"/>
+    <path fill="url(#ember)" d="M12 1h9L9 33H0zm13 0h9L22 33h-9zm13 0h9L35 33h-9z"/>
+  </g>
+</svg>

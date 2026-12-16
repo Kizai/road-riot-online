@@ -10,6 +10,7 @@
     "build": "npm run wasm && npm run check && vite build apps/web && node scripts/offline.mjs",
     "start": "npm run build && cargo run -p riot-game --release",
     "smoke": "node scripts/smoke.mjs",
+    "test:touch": "node scripts/touch.mjs",
     "test:browser": "node scripts/browser.mjs",
     "test": "cargo test --workspace && npm run build && node crates/sim/tests/parity.mjs && node crates/sim/tests/surface.mjs && node scripts/recovery.mjs && node scripts/pacing.mjs && node scripts/prediction.mjs",
     "test:network": "node scripts/network.mjs",

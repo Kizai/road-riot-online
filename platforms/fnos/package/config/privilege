@@ -1,0 +1,5 @@
+{
+  "defaults": { "run-as": "package" },
+  "username": "kizai-road-riot-online",
+  "groupname": "kizai-road-riot-online"
+}

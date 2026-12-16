@@ -14,10 +14,10 @@ pub(super) struct Credentials {
     nickname: Option<String>,
 }
 
-pub(super) const CONFLICT: Error = Error(StatusCode::CONFLICT, "该邮箱已注册，请使用原方式登录");
+const CONFLICT: Error = Error(StatusCode::CONFLICT, "该邮箱已注册，请直接登录");
 const DENIED: Error = Error(StatusCode::UNAUTHORIZED, "邮箱或密码不正确");
 
-pub(super) fn email(raw: &str) -> Api<String> {
+fn email(raw: &str) -> Api<String> {
     let value = raw.trim().to_ascii_lowercase();
     let invalid = Error(StatusCode::BAD_REQUEST, "请输入有效的邮箱地址");
     let Some((local, host)) = value.split_once('@') else {
@@ -65,7 +65,7 @@ fn hash(password: &str) -> Api<String> {
 }
 
 fn verify(password: &str, saved: Option<&str>) -> Api<()> {
-    // Spend the same Argon2 work for unknown addresses and Google-only accounts.
+    // Spend the same Argon2 work for unknown addresses and legacy passwordless accounts.
     let Some(saved) = saved else {
         hash(password)?;
         return Err(DENIED);
@@ -103,7 +103,13 @@ pub(super) async fn register(
     let email = email(&req.email)?;
     validate_password(&req.password)?;
     let nickname = req.nickname.as_deref().unwrap_or_default().trim();
-    if !(1..=24).contains(&nickname.chars().count()) || nickname.chars().any(char::is_control) {
+    let id = Uuid::new_v4().to_string();
+    let nickname = if nickname.is_empty() {
+        format!("车手{}", &id[..8])
+    } else {
+        nickname.to_owned()
+    };
+    if nickname.chars().count() > 24 || nickname.chars().any(char::is_control) {
         return Err(Error(
             StatusCode::BAD_REQUEST,
             "昵称长度应为 1 至 24 个字符",
@@ -115,7 +121,7 @@ pub(super) async fn register(
         "INSERT INTO rro_users(id, email, nickname, password_hash)
          VALUES ($1,$2,$3,$4) ON CONFLICT (email) DO NOTHING RETURNING id,email,nickname",
     )
-    .bind(Uuid::new_v4().to_string())
+    .bind(id)
     .bind(email)
     .bind(nickname)
     .bind(phc)

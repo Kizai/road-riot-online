@@ -4,10 +4,8 @@ CREATE TABLE IF NOT EXISTS rro_users (
     id text PRIMARY KEY,
     email text NOT NULL UNIQUE,
     nickname text NOT NULL,
-    password_hash text,
-    google_sub text UNIQUE,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    CHECK (num_nonnulls(password_hash, google_sub) = 1)
+    password_hash text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
 );
 
 CREATE TABLE IF NOT EXISTS rro_results (

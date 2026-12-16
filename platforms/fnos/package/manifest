@@ -1,0 +1,16 @@
+appname=com.kizai.road-riot-online
+version=1.0.2
+display_name=狂飙街斗
+desc=在 NAS 上开一场摩托车公路赛。浏览器打开即玩，可在八个路段自由组合路线，挑战 AI 或邀请朋友参加最多 24 人的联机比赛。支持车手商店、个人战绩和排行榜。安装时自动配置 PostgreSQL 和 Redis，首次安装需通过 Docker 下载镜像。使用邮箱和密码即可注册。支持局域网或自有 HTTPS 域名访问，支持电脑键盘和手机触控，需使用支持 WebGL 2 的浏览器。
+source=thirdparty
+platform=x86
+maintainer=Kizai
+maintainer_url=https://github.com/Kizai/road-riot-online
+distributor=Kizai
+desktop_uidir=ui
+desktop_applaunchname=com.kizai.road-riot-online.main
+service_port=13140
+checkport=true
+ctl_stop=true
+disable_authorization_path=true
+changelog=优化手机横竖屏操控，支持滑动转向、点按保持油门、刹车优先和按住扶车。比赛菜单可切换手动油门和左右分开的四键布局。

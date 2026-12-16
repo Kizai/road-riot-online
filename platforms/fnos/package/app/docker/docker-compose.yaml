@@ -1,0 +1,62 @@
+x-common: &common
+  user: "${TRIM_UID:?}:${TRIM_GID:?}"
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  logging:
+    driver: json-file
+    options:
+      max-size: "5m"
+      max-file: "2"
+
+services:
+  postgres:
+    <<: *common
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: riot
+      POSTGRES_DB: riot
+      POSTGRES_PASSWORD_FILE: /run/db-password
+    volumes:
+      - "${TRIM_PKGVAR}/postgres:/var/lib/postgresql/data"
+      - "${TRIM_PKGVAR}/private/postgres:/run/db-password:ro"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "riot", "-d", "riot"]
+      interval: 5s
+      timeout: 4s
+      retries: 18
+
+  redis:
+    <<: *common
+    image: redis:7-alpine
+    command: ["redis-server", "/run/redis.conf"]
+    volumes:
+      - "${TRIM_PKGVAR}/private/redis.conf:/run/redis.conf:ro"
+    tmpfs: ["/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=$$(awk '/^requirepass / {print $$2}' /run/redis.conf) redis-cli ping | grep -qx PONG"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+
+  game:
+    <<: *common
+    image: alpine:3.22
+    read_only: true
+    working_dir: /game
+    command: ["/bin/sh", "/game/start.sh"]
+    ports:
+      - "${TRIM_SERVICE_PORT}:3140"
+    volumes:
+      - "${TRIM_APPDEST}/runtime:/game:ro"
+      - "${TRIM_PKGVAR}/private:/run/riot:ro"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-T", "4", "-O", "/dev/null", "http://127.0.0.1:3140/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 4

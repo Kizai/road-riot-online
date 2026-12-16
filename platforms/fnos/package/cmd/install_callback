@@ -1,0 +1,22 @@
+#!/bin/bash
+set -eu
+umask 077
+data="${TRIM_PKGVAR:?}"
+mkdir -p "$data/postgres" "$data/private"
+chmod 700 "$data/postgres" "$data/private"
+
+# Never replace credentials on reinstallation or upgrade.
+for service in postgres redis; do
+  file="$data/private/$service"
+  if [[ ! -s "$file" ]]; then
+    if [[ "$service" == postgres && -e "$data/postgres/PG_VERSION" ]]; then
+      echo '缺少原数据库凭据，请恢复备份。' > "${TRIM_TEMP_LOGFILE:-/dev/stderr}"
+      exit 1
+    fi
+    token=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+    [[ ${#token} == 64 ]]
+    printf '%s\n' "$token" > "$file.tmp"
+    mv "$file.tmp" "$file"
+  fi
+done
+printf 'requirepass %s\nsave ""\nappendonly no\n' "$(cat "$data/private/redis")" > "$data/private/redis.conf"

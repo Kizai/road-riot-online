@@ -12,7 +12,6 @@ flowchart LR
     Client --> Local["单机 Worker · Rust WASM"]
     Local --> Save["本机存档与离线缓存"]
     Client -->|HTTPS| API["帐号 · 房间 · 匹配 API"]
-    Google["Google Identity Services"] -->|ID token| Client
     API --> PG[("PostgreSQL")]
     API --> Redis[("Redis · 排队和节点目录")]
     API -->|预留席位| Game["区域游戏节点 · Rust"]
@@ -108,9 +107,7 @@ flowchart LR
 
 ## 账号和接入
 
-- **邮箱注册**支持验证、登录、忘记密码、重设、退出和注销其他会话。未验证可玩单机。密码用独立盐的 Argon2id，起步 19 MiB、2 次迭代、并行度 1，实机调参。验证和重设凭证短时单用，只存摘要。找回请求统一响应并按账号和来源限频。见 [OWASP 密码存储](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html)和[密码找回](https://cheatsheetseries.owasp.org/cheatsheets/Forgot_Password_Cheat_Sheet.html)。
-- **Google 登录即注册**采用 Google Identity Services 按钮。服务端生成绑定浏览器的一次性 nonce。前端回调经同源 HTTPS POST 携带 ID token 和本站 CSRF 令牌。服务端验证来源、CSRF、签名、签发方、受众、有效期及 nonce，原子消耗挑战。身份键用 `(google, sub)`。已绑定则登录，首次且没有冲突则在事务中新建用户和身份。若相同邮箱已有本地账号，要求原方式再次验证并明确绑定。不能只凭邮箱合并。见 [Google 服务端验签](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token)及[按钮与 nonce](https://developers.google.com/identity/gsi/web/reference/js-reference)。
-- **本站会话**用随机、可撤销的服务端会话，Cookie 为 `__Host-session`，启用 Secure、HttpOnly、SameSite=Lax、Path=/，不设 Domain。登录、绑定后轮换，登出或重设密码时吊销相关会话。平台写接口做 CSRF 检查。游戏入口验证 Origin 白名单、首包超时、帧长度、类型、频率和席位权限。日志不记录密码、票据、令牌和原始邮箱。见 [OWASP 会话管理](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html)与 [WebSocket 安全](https://cheatsheetseries.owasp.org/cheatsheets/WebSocket_Security_Cheat_Sheet.html)。
-- **上线配置**需要正式域名、Google Web Client ID 和授权来源、邮件发送服务、TLS 与内部服务凭据。Google 不可用时邮箱入口和单机仍可使用。配置与密钥留在部署环境，客户端只能获取公开配置。
-
-核心表拆成 `users`、`identities`、`password_credentials`、`sessions`、`verification_tokens`、`matches`、`match_seats`、`results` 和 `outbox`。对身份、已验证邮箱、有效参赛资格、结算和事件实施数据库唯一约束。两个并发的首次 Google 登录应收敛到同一个用户。AI 席位无账号，不写玩家奖励。
+- **邮箱注册**只需邮箱和密码。昵称为空时由服务端生成独立的车手名，无需邮件验证。注册后立即登录。账号表只保存带独立随机盐的 Argon2id 密码哈希。未实现密码找回或邮箱所有权验证。
+- **本站会话**使用 Redis 保存会话，登录后轮换，退出后失效。HTTPS 写入带 Secure 的 `__Host-session`，HTTP 使用 `rro_session`，两者均设置 HttpOnly、SameSite=Lax 和 Path=/。切换访问地址时可能需要重新登录。
+- **请求来源**注册、登录、其他 POST 和联机共用校验。自动模式要求有效的 HTTP(S) Origin，优先使用浏览器的 Sec-Fetch-Site 判断是否同源。请求缺少此头时，核对 Host 与来源的主机名和端口。显式配置 APP_ORIGIN 时仍保留原有的单一来源限制。
+- **旧库升级**保留原表和历史数据。旧版仅使用外部身份、未设置密码的账号不能用密码登录，不会按未验证的邮箱自动接管。迁移此类账号前需独立核实用户身份。

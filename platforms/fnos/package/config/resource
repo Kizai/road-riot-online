@@ -1,0 +1,5 @@
+{
+  "docker-project": {
+    "projects": [{ "name": "kizai-road-riot-online", "path": "docker" }]
+  }
+}

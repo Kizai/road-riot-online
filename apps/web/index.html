@@ -117,15 +117,38 @@
       <div id="bike-marker" hidden></div>
       <div id="hint"></div>
       <div id="touch">
-        <div>
-          <button data-bit="528">左拳</button><button data-bit="544">左踢</button
-          ><button data-bit="4">◀</button><button data-bit="8">▶</button>
-          <button id="touch-utility" data-bit="2048" hidden>补给</button>
+        <div class="touch-hand">
+          <div class="touch-row ride-only">
+            <button id="rear-view" aria-label="按住回看">
+              <svg viewBox="0 0 24 24"><path d="M4 10h11a6 6 0 0 1 0 12M10 4l-6 6 6 6" /></svg>回看
+            </button>
+            <button id="touch-item" data-bit="64">道具</button>
+            <button id="touch-utility" data-bit="2048" hidden>补给</button>
+          </div>
+          <div id="steer" role="group" aria-label="按住左右滑动转向">
+            <button id="steer-left" aria-label="向左">
+              <svg viewBox="0 0 32 32"><path d="m20 6-10 10 10 10" /></svg>
+            </button>
+            <button id="steer-right" aria-label="向右">
+              <svg viewBox="0 0 32 32"><path d="m12 6 10 10-10 10" /></svg>
+            </button>
+          </div>
         </div>
-        <div>
-          <button data-bit="1040">右拳</button><button data-bit="1056">右踢</button
-          ><button id="touch-item" data-bit="64">道具</button><button data-bit="128">扶</button
-          ><button data-bit="2">刹车</button><button data-bit="1">加速</button>
+        <div class="touch-hand">
+          <div class="touch-row ride-only pair">
+            <button data-bit="16">出拳</button><button data-bit="32">踢击</button>
+          </div>
+          <div class="touch-row ride-only sides">
+            <button data-bit="528">左拳</button><button data-bit="1040">右拳</button>
+            <button data-bit="544">左踢</button><button data-bit="1056">右踢</button>
+          </div>
+          <button id="recover"><span id="recover-label">按住扶车</span></button>
+          <div class="touch-row pedals">
+            <button id="brake" data-bit="2">刹车</button>
+            <button id="gas" data-bit="1">
+              <span id="gas-label">加速</span><span id="gas-mode">点按保持</span>
+            </button>
+          </div>
         </div>
       </div>
     </section>

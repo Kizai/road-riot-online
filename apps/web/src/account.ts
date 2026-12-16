@@ -21,7 +21,7 @@ export function formatTime(seconds: number) {
   return Math.floor(seconds / 60) + ':' + (seconds % 60).toFixed(2).padStart(5, '0')
 }
 type User = { id: string; email: string; nickname: string }
-type Auth = { user: User | null; googleClientId?: string; googleNonce?: string }
+type Auth = { user: User | null }
 type Result = { matchId: string; rank: number; finishSeconds: number; createdAt: string }
 let session: Auth = { user: null }
 export const signedIn = () => !!session.user
@@ -63,68 +63,6 @@ async function refresh() {
     el('network').classList.remove('online')
   }
 }
-type GSI = {
-  accounts: {
-    id: {
-      initialize: (options: Record<string, unknown>) => void
-      renderButton: (element: HTMLElement, options: Record<string, unknown>) => void
-    }
-  }
-}
-let googleSDK: Promise<GSI> | undefined
-function loadGoogle() {
-  return (googleSDK ??= new Promise((resolve, reject) => {
-    const script = document.createElement('script')
-    script.src = 'https://accounts.google.com/gsi/client'
-    script.onload = () => resolve((window as unknown as { google: GSI }).google)
-    script.onerror = () => {
-      googleSDK = undefined
-      reject(Error('Google 暂时不可用'))
-    }
-    document.head.append(script)
-  }))
-}
-async function googleLogin(done: () => void) {
-  const holder = el('google')
-  await refresh()
-  if (!holder.isConnected) return
-  if (!el('network').classList.contains('online')) {
-    holder.textContent = '当前离线，注册和登录需要连接账号服务'
-    return
-  }
-  if (!session.googleClientId || !session.googleNonce) {
-    holder.textContent = '此服务器尚未配置 Google 登录'
-    return
-  }
-  try {
-    const sdk = await loadGoogle()
-    if (!holder.isConnected) return
-    sdk.accounts.id.initialize({
-      client_id: session.googleClientId,
-      nonce: session.googleNonce,
-      callback: async ({ credential }: { credential: string }) => {
-        if (!holder.isConnected) return
-        try {
-          session = await request<Auth>('auth/google', { credential })
-          refreshUI()
-          done()
-        } catch (e) {
-          text('error', (e as Error).message)
-          holder.replaceChildren()
-          void googleLogin(done)
-        }
-      },
-    })
-    sdk.accounts.id.renderButton(holder, {
-      theme: 'filled_black',
-      size: 'large',
-      type: 'standard',
-      locale: 'zh_CN',
-    })
-  } catch {
-    holder.textContent = 'Google 暂时不可用，请用邮箱登录'
-  }
-}
 
 export function signIn(after: () => void = hide, register = false) {
   if (session.user) {
@@ -135,16 +73,21 @@ export function signIn(after: () => void = hide, register = false) {
     register ? '注册车手' : '车手登录',
     `
     <form id="auth-form">
-      ${register ? '<input name="nickname" placeholder="车手昵称" aria-label="车手昵称" maxlength="24" required>' : ''}
-      <input name="email" type="email" placeholder="邮箱" aria-label="邮箱" autocomplete="email" required>
+      <input name="email" type="email" placeholder="邮箱" aria-label="邮箱" autocomplete="username" required>
       <input name="password" type="password" placeholder="密码 · 至少 8 位" aria-label="密码" minlength="8" maxlength="128" autocomplete="${register ? 'new' : 'current'}-password" required>
+      ${register ? '<input name="nickname" placeholder="车手昵称 · 选填，留空自动生成" aria-label="车手昵称" autocomplete="nickname" maxlength="24">' : ''}
       <button class="hot" id="submit">${register ? '注册并登录' : '登录'}</button>
     </form>
     <button class="link" id="toggle">${register ? '已有账号，返回登录' : '没有账号？注册车手'}</button>
-    <small id="google"></small>`,
+    ${register ? '<small>无需邮箱验证码，注册后自动登录。请使用独立密码。</small>' : ''}`,
   )
-  click('toggle', () => signIn(after, !register))
   const form = el('auth-form') as HTMLFormElement
+  click('toggle', () => {
+    const email = form.querySelector<HTMLInputElement>('[name=email]')!.value
+    signIn(after, !register)
+    const input = document.querySelector<HTMLInputElement>('#auth-form [name=email]')
+    if (input) input.value = email
+  })
   form.onsubmit = async (e) => {
     e.preventDefault()
     const submit = el('submit') as HTMLButtonElement
@@ -166,7 +109,6 @@ export function signIn(after: () => void = hide, register = false) {
       submit.disabled = false
     }
   }
-  void googleLogin(after)
 }
 export function setupAccount() {
   void refresh()

@@ -1,0 +1,14 @@
+#!/bin/bash
+# fnOS owns the Compose project. Never start a second stack from this script.
+case "$1" in
+  start|stop) exit 0 ;;
+  status)
+    url="http://127.0.0.1:${TRIM_SERVICE_PORT:-13140}/api/health"
+    if command -v curl >/dev/null; then
+      curl --noproxy '*' -fsS --max-time 4 "$url" 2>/dev/null | grep -q '"ok":true' && exit 0
+    else
+      wget -q -T 4 -t 1 -O - "$url" | grep -q '"ok":true' && exit 0
+    fi
+    exit 3 ;;
+  *) exit 1 ;;
+esac

@@ -1,4 +1,5 @@
 import './style.css'
+import { touch } from './touch'
 import { NetPlay } from './netplay'
 import { FramePacer, MAX_FPS } from './pacing'
 import { tunnelDepth } from './tunnel'
@@ -18,6 +19,7 @@ import {
   Cue,
   engine,
   unpack,
+  type Rider,
   type Frame,
   type Engine,
 } from './state'
@@ -160,6 +162,7 @@ function sendInput() {
 function clearInput() {
   windup = null
   held.clear()
+  touch.clear()
   lookBack = false
   sendInput()
   buffered = 0
@@ -243,6 +246,7 @@ function display(frame: Frame) {
   if (history.length > 10) history.shift()
   current = frame
   const p = frame.riders[seat]
+  touch.frame(p)
   if (p.mode === 'busted' || (race === 'solo' && (p.finish || frame.done)))
     end(p.finish, p.rank, p.mode === 'busted', true)
 }
@@ -528,6 +532,21 @@ function multiplayer() {
   }
 }
 function help(returnTo: () => void = hide) {
+  if (touch.enabled) {
+    panel(
+      '触屏操作',
+      `
+      <p>左手按住左右箭头转向，左右滑动可直接换向。松手或滑到中间回正。</p>
+      <p>右手点「加速」保持油门，再点「收油」滑行。按住刹车减速，松开恢复。比赛菜单可改为按住加速。</p>
+      <p>点「出拳」或「踢击」自动选择附近对手，转向时朝该侧出招。需要单独选边时，可在比赛菜单切到四键。</p>
+      <p>点亮的道具键可使用拾取物，有专属装备时另有补给键。按住「回看」观察身后。</p>
+      <p>摔车后一直按住「扶车」，车手会跑回摩托、扶正并推车起步。重新上车后再加速。</p>
+      <button id="got" class="hot">知道了</button>`,
+      returnTo,
+    )
+    click('got', returnTo)
+    return
+  }
   panel(
     '操作说明',
     `<div class="line">油门 / 刹车 <span><kbd>W</kbd> <kbd>S</kbd></span></div>
@@ -540,7 +559,7 @@ function help(returnTo: () => void = hide) {
     <p>全程 ${courseKm}，途经 ${STAGES.join('、')}。双黄线左侧的迎面车流会逐段增多。</p>
     <p>起步保护 3 秒。J / K 默认朝近处对手出手，按住 A / D 可指定方向。Q / E、Z / C 可直行交锋。上一招结束前可提前 0.3 秒输入下一招。并排高速命中会进入缠斗，持续给油能跟住对手，1 秒内接招可连击，第三击打破平衡。对手可反击抢回主动权，或刹车、拉开距离脱离。专属装备按 L 反复使用，摔车保留。蓝色护盾、橙色加速、绿色平衡恢复和紫色脉冲按 U 使用。基础车手按 L 使用拾取的道具，还能拾取金色狼牙棒。护盾持续 6 秒，可连续格挡交锋、撞车与路障。加速需配合油门。倒刺带、星爆弹和冰霜场在车后保留 8 秒，分别中断加速并短暂封锁补给、震飞附近车手和引发横滑。粉色追击弹锁定前一名，2 秒后命中会使对方摔车。护盾可格挡，超车后追击失效。领跑时可用其他补给替换追击弹。命中对手会提高通缉等级，被巡警近距离控制 3 秒会遭拘留。</p>
     <p>春雨积水、秋天湿叶和冬天冰面会打滑。提前减速，经过时收油回正，避免急刹。警车并行时会挤向你的车道，及时换线。停在警车旁超过 6 秒会被截停。</p>
-    <p>摔倒后用 WASD 跑回车旁，Shift 加速跑。按住 E 扶正，再按 W 推车起步。触屏用油门、刹车控制前进和后退。</p>
+    <p>摔倒后用 WASD 跑回车旁，Shift 加速跑。按住 E 扶正，再按 W 推车起步。</p>
     <button id="got" class="hot">知道了</button>`,
     returnTo,
   )
@@ -570,6 +589,7 @@ function menu() {
     `
     <button id="resume" class="hot">继续比赛</button>
     <button id="guide" class="dark">操作说明</button>
+    ${touch.options()}
     <div class="mixer"><button id="mix" class="dark"></button><button id="music" class="dark"></button></div>
     ${race === 'solo' ? '<button id="audition" class="dark">试听引擎和打斗</button>' : ''}
     <label class="line">渲染画质<select id="race-quality">${quality.innerHTML}</select></label>
@@ -580,6 +600,7 @@ function menu() {
     <button id="exit" class="dark">返回主菜单</button>`,
     resume,
   )
+  touch.bindOptions()
   click('guide', () => help(menu))
   click('exit', reset)
   click('resume', resume)
@@ -630,20 +651,14 @@ window.addEventListener('blur', () => {
   clearInput()
   if (state === 'play' && race === 'solo') menu()
 })
-document.querySelectorAll<HTMLButtonElement>('[data-bit]').forEach((btn) => {
-  btn.onpointerdown = (e) => {
-    e.preventDefault()
-    btn.setPointerCapture(e.pointerId)
-    btn.classList.add('pressed')
-    held.set('touch' + e.pointerId, Number(btn.dataset.bit))
+touch.init(
+  () => state === 'play' && el('modal').hidden && !document.hidden,
+  (bits) => {
+    if (bits) held.set('touch', bits)
+    else held.delete('touch')
     sendInput()
-  }
-  btn.onlostpointercapture = (e) => {
-    btn.classList.remove('pressed')
-    held.delete('touch' + e.pointerId)
-    sendInput()
-  }
-})
+  },
+)
 
 let inputUntil = 0,
   gridAt = 0,
@@ -732,8 +747,9 @@ function showCourse(f: Frame) {
   ].filter(Boolean)
   text('buffs', buff.join('　'))
   const gear = tool(p.kit)
+  const suffix = touch.enabled ? '' : gear ? ' · U' : ' · L'
   const power = powers[p.power]
-  text('item', gear ? gear + ' · L' : '')
+  text('item', gear ? gear + (touch.enabled ? '' : ' · L') : '')
   const rival = p.power === 9 ? aheadOf(f, p) : undefined
   text(
     'pickup',
@@ -742,7 +758,7 @@ function showCourse(f: Frame) {
         ? '➤ 追击第 ' + rival.rank + ' 名 · ' + (gear ? 'U' : 'L')
         : '➤ 暂无目标 · 可换补给'
       : p.power
-        ? power.icon + ' ' + power.name + (gear ? ' · U' : ' · L')
+        ? power.icon + ' ' + power.name + suffix
         : '',
   )
   if (p.power) el('pickup').style.color = '#' + power.color.toString(16).padStart(6, '0')
@@ -776,7 +792,9 @@ function showCourse(f: Frame) {
         ? p.shield > remaining
           ? '护盾防御'
           : p.power === 2
-            ? '按 ' + (gear ? 'U' : 'L') + ' 开盾'
+            ? touch.enabled
+              ? '点按开盾'
+              : '按 ' + (gear ? 'U' : 'L') + ' 开盾'
             : '即将命中'
         : '追击中') +
         '  ' +
@@ -861,44 +879,11 @@ function renderHud(f: Frame) {
   el('balance-fill').style.width = p.stability + '%'
   el('police').hidden = !p.police && !p.wanted
   el('bike-marker').hidden = !['run', 'fall'].includes(p.mode)
-  const dist = Math.hypot(p.s - p.rs, p.x - p.rx)
-  const hint =
-    p.mode === 'run'
-      ? dist <= 1.5 && p.v < 0.1
-        ? '按住 E 扶车'
-        : '跑回摩托　' +
-          (p.rs > p.s ? '向后 S' : '向前 W') +
-          (Math.abs(p.rx - p.x) > 1 ? '　' + (p.rx > p.x ? '向左 A' : '向右 D') : '')
-      : p.mode === 'fall'
-        ? p.phase < 0.75
-          ? f.events.some((e) => e.actor === seat && e.kind === Cue.SlideOut)
-            ? '打滑摔车'
-            : f.events.some((e) => e.kind === Cue.ChaseHit && e.target === seat)
-              ? '追击弹命中'
-              : '摔车！'
-          : '正在起身'
-        : p.mode === 'lift'
-          ? '保持按住 E　' + Math.floor(p.phase * 100) + '%'
-          : p.mode === 'push'
-            ? p.back
-              ? '按 S 回推至线前'
-              : '按 W 推车起步'
-            : p.mode === 'busted'
-              ? '已被截停 · 等待结算'
-              : p.mode === 'finish'
-                ? '已冲线 · 等待结算'
-                : f.tick < 90
-                  ? p.v < 1
-                    ? '按 W 加速　A / D 转向'
-                    : '起步保护　' + Math.ceil(3 - f.tick / 30) + ' s'
-                  : p.v < 1 && f.tick < 320
-                    ? '按 W 加速　A / D 转向'
-                    : ''
   const target = aheadOf(f, p)
   const full =
     p.mode === 'ride' &&
     p.item &&
-    (p.power !== 9 || target) &&
+    (p.power !== 9 || !!target) &&
     f.items.some(
       (it) =>
         it.s > p.s &&
@@ -907,10 +892,43 @@ function renderHud(f: Frame) {
         (it.power !== 9 || target) &&
         (it.power !== 1 || p.kit < 3),
     )
-  const pickupHint = full
-    ? '补给槽已满 · 先用 ' + (p.kit >= 3 ? 'U' : 'L') + ' 释放' + powers[p.power].name
-    : ''
-  text('hint', race === 'solo' && f.tick === 0 ? '按 W 立即发车' : hint || pickupHint)
+  text('hint', ridingHint(f, p, full))
+}
+
+function ridingHint(f: Frame, p: Rider, full: boolean) {
+  const phone = touch.enabled
+  switch (p.mode) {
+    case 'run':
+      if (phone) return '按住扶车 · 自动跑回摩托'
+      if (Math.hypot(p.s - p.rs, p.x - p.rx) <= 1.5 && p.v < 0.1) return '按住 E 扶车'
+      return (
+        '跑回摩托　' +
+        (p.rs > p.s ? '向后 S' : '向前 W') +
+        (Math.abs(p.rx - p.x) > 1 ? '　' + (p.rx > p.x ? '向左 A' : '向右 D') : '')
+      )
+    case 'fall':
+      if (p.phase >= 0.75) return '正在起身'
+      if (f.events.some((e) => e.actor === seat && e.kind === Cue.SlideOut)) return '打滑摔车'
+      return f.events.some((e) => e.kind === Cue.ChaseHit && e.target === seat) ? '追击弹命中' : '摔车！'
+    case 'lift':
+      return (phone ? '继续按住 · 扶车 ' : '保持按住 E　') + Math.floor(p.phase * 100) + '%'
+    case 'push':
+      if (phone) return '继续按住 · 推车起步'
+      return p.back ? '按 S 回推至线前' : '按 W 推车起步'
+    case 'busted':
+      return '已被截停 · 等待结算'
+    case 'finish':
+      return '已冲线 · 等待结算'
+  }
+  if (!phone && race === 'solo' && f.tick === 0) return '按 W 立即发车'
+  if (f.tick < 320 && p.v < 1) {
+    if (!phone) return '按 W 加速　A / D 转向'
+    return touch.toggle ? '点加速保持油门 · 左手滑动转向' : '按住加速 · 左手滑动转向'
+  }
+  if (f.tick < 90) return '起步保护　' + Math.ceil(3 - f.tick / 30) + ' s'
+  if (!full) return ''
+  if (phone) return '补给已满 · 点' + (p.kit >= 3 ? '补给' : '道具') + '使用'
+  return '补给槽已满 · 先用 ' + (p.kit >= 3 ? 'U' : 'L') + ' 释放' + powers[p.power].name
 }
 function interpolate(a: Frame, b: Frame, t: number, projection?: ReturnType<NetPlay['project']>) {
   const lead = projection?.seconds ?? 0
@@ -956,6 +974,7 @@ let lastRaceFrame = 0
 let hudAt = -Infinity
 const pacing = new FramePacer()
 document.addEventListener('visibilitychange', () => {
+  if (document.hidden) clearInput()
   pacing.reset()
   lastRaceFrame = 0
   last = performance.now()
@@ -1021,7 +1040,7 @@ function loop(now: number) {
     gameTime,
     dt,
     mask,
-    lookBack,
+    lookBack || touch.lookingBack,
     pacing.budget,
     stoppedAt === null ? null : Math.max(0, (now - stoppedAt) / 1000),
   )
@@ -1039,6 +1058,7 @@ function loop(now: number) {
       raceStats: {
         ...view.stats(),
         state,
+        mask,
         renderTick,
         network: race === 'solo' ? undefined : net.stats(),
         tick: f?.tick,

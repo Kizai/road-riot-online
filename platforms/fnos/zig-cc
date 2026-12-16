@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -eu
+# cc-rs passes Rust's four-part target triple, while Zig expects three parts.
+args=()
+for arg in "$@"; do
+  [[ "$arg" == --target=x86_64-unknown-linux-musl ]] || args+=("$arg")
+done
+exec "${ZIG:-zig}" cc -target x86_64-linux-musl "${args[@]}"
